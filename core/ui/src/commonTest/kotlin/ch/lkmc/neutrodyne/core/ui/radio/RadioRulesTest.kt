@@ -2,6 +2,7 @@
 
 package ch.lkmc.neutrodyne.core.ui.radio
 
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -122,5 +123,17 @@ class RadioRulesTest {
         assertEquals(-15f, revealScrollDelta(itemOffset = -15, itemSize = 20, viewportStart = 0, viewportEnd = 100))
         // Too tall for the viewport: the caller scrolls to the item instead.
         assertNull(revealScrollDelta(itemOffset = 90, itemSize = 120, viewportStart = 0, viewportEnd = 100))
+    }
+
+    @Test fun programmeStateSaverKeepsTheFocusHandOff() {
+        val state = RadioProgrammeState().apply { restoreFocus = true }
+        val saved = with(RadioProgrammeState.Saver) { with(TestSaverScope) { save(state) } }
+        assertEquals(listOf("false", "", "true"), saved)
+        val restored = RadioProgrammeState.Saver.restore(saved as List<String>)
+        assertTrue(restored != null && restored.restoreFocus)
+    }
+
+    private object TestSaverScope : SaverScope {
+        override fun canBeSaved(value: Any): Boolean = true
     }
 }
