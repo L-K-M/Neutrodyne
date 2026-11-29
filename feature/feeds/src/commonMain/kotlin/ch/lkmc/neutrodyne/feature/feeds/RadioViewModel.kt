@@ -90,6 +90,7 @@ public class RadioViewModel(
 
     /** Identifies the attempt that owns the pending switch indication. */
     private var startAttempt: Any? = null
+    private var startingDepartureEpisodeId: Long? = null
     private val messages = UserMessages()
     private val credentials = MutableStateFlow<Long?>(null)
     public val pendingCredentials = credentials.asStateFlow()
@@ -177,6 +178,14 @@ public class RadioViewModel(
         }
         viewModelScope.launch {
             playbackStates.nowPlaying.collect { now ->
+                // The outgoing player can still publish while a new episode is being started.
+                // Do not let that snapshot replace the listener's pending selection.
+                val pending = state.value.startingEpisodeId
+                if (pending != null && pending == state.value.selectedId && now != null &&
+                    now.episodeId != pending && now.episodeId == startingDepartureEpisodeId
+                ) {
+                    return@collect
+                }
                 // Loaded from elsewhere (Up next, a notification, auto-advance): that start chose its
                 // own position, and a parked needle seek would hold the dial and resurface later.
                 if (now != null && now.episodeId != state.value.startingEpisodeId) seeks.remove(now.episodeId)
@@ -400,6 +409,7 @@ public class RadioViewModel(
             // A superseded coroutine can finish after another attempt starts, even for the same episode.
             val token = Any()
             startAttempt = token
+            startingDepartureEpisodeId = playbackStates.nowPlaying.value?.episodeId
             mutableState.value = state.value.copy(startingEpisodeId = id)
             try {
                 attempt().also {
@@ -408,6 +418,7 @@ public class RadioViewModel(
             } finally {
                 if (startAttempt === token) {
                     startAttempt = null
+                    startingDepartureEpisodeId = null
                     mutableState.value = state.value.copy(startingEpisodeId = null)
                 }
             }

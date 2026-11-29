@@ -200,6 +200,45 @@ class RadioViewModelTest : MainDispatcherTest() {
             }
         }
 
+    @Test fun outgoingPlaybackUpdatesDoNotUndoAnEpisodeSwitch() =
+        runTest {
+            val release = CompletableDeferred<Unit>()
+            val slow =
+                object : PlaybackController by controller {
+                    override suspend fun playFeed(
+                        source: FeedSource,
+                        filters: FeedFilters,
+                        order: FeedOrder,
+                        startEpisodeId: Long?,
+                    ): PlayResult {
+                        release.await()
+                        return controller.playFeed(source, filters, order, startEpisodeId)
+                    }
+                }
+            withRadio(playbackController = slow) { model, id ->
+                val outgoing = testNowPlaying(1).copy(isPlaying = true)
+                controller.state.nowPlaying.value = outgoing
+                runCurrent()
+                model.playEpisode(2)
+                runCurrent()
+                assertEquals(2L, model.state.value.selectedId)
+
+                controller.state.nowPlaying.value = outgoing.copy(position = outgoing.position.copy(positionMs = 1234))
+                runCurrent()
+                model.onRows(id, rows)
+                assertEquals(2L, model.state.value.selectedId)
+                release.complete(Unit)
+                runCurrent()
+                assertEquals(
+                    2L,
+                    controller.calls
+                        .filterIsInstance<FakePlaybackController.Call.Feed>()
+                        .last()
+                        .startId,
+                )
+            }
+        }
+
     @Test fun seekUsesTheSameDurationAsTheRadioScale() =
         runTest {
             withRadio { model, _ ->
