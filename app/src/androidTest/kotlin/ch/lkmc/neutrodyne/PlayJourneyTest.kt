@@ -253,6 +253,27 @@ class PlayJourneyTest {
             assertThat(saved.positionMs).isGreaterThan(0)
         }
 
+    @Test(timeout = TEST_TIMEOUT_MS)
+    fun oneTapOnAnotherRadioEpisodeStartsAudio() =
+        runCase {
+            observation.launch { graph.playbackStateSource.nowPlaying.collect {} }
+            withTimeout(OPEN_TIMEOUT_MS) { graph.databaseOpener.awaitOpen() }
+            seed()
+            awaitNode(hasTestTag("radio_playlist"))
+            compose.onNodeWithTag("radio_playlist").performClick()
+            awaitNode(hasTestTag("radio_playlist_option_$groupId"))
+            compose.onNodeWithTag("radio_playlist_option_$groupId").performClick()
+            awaitNode(hasTestTag("radio_slip_play_${queued[0]}"))
+            compose.onNodeWithTag("radio_slip_play_${queued[0]}").performClick()
+            await { nowPlaying()?.episodeId == queued[0] }
+            awaitAudio()
+
+            awaitNode(hasTestTag("radio_slip_play_${feedIds[0]}"))
+            compose.onNodeWithTag("radio_slip_play_${feedIds[0]}").performClick()
+            await { nowPlaying()?.episodeId == feedIds[0] }
+            awaitAudio()
+        }
+
     private suspend fun seed() {
         val frame =
             instrumentation.context.assets
