@@ -27,10 +27,19 @@ import kotlin.test.assertTrue
 class NeedleWindowTest {
     @Test
     fun aShortWindowsNeedleCoversMostOfItsFace() =
-        runDesktopComposeUiTest(width = WIDTH_DP * SCALE, height = SHORT_DP * SCALE) {
+        assertNeedleCoversMostOfItsFace(SHORT_DP)
+
+    /** A face under 12 dp takes the shrinking branch: the marks and needle scale down together. */
+    @Test
+    fun aVeryShortWindowShrinksTheMarksAndKeepsTheNeedle() {
+        assertNeedleCoversMostOfItsFace(VERY_SHORT_DP)
+    }
+
+    private fun assertNeedleCoversMostOfItsFace(heightDp: Int) =
+        runDesktopComposeUiTest(width = WIDTH_DP * SCALE, height = heightDp * SCALE) {
             setContent {
                 CompositionLocalProvider(LocalDensity provides Density(SCALE.toFloat())) {
-                    NeedleWindow(0.5f, Modifier.testTag(TAG).size(WIDTH_DP.dp, SHORT_DP.dp))
+                    NeedleWindow(0.5f, Modifier.testTag(TAG).size(WIDTH_DP.dp, heightDp.dp))
                 }
             }
 
@@ -40,7 +49,7 @@ class NeedleWindowTest {
                     (0 until pixels.height).count { y -> pixels[x, y].isNeedle() }
                 }
             val needleRows = (0 until pixels.height).count { y -> pixels[column, y].isNeedle() }
-            val faceRows = ((SHORT_DP - 2 * BEZEL_DP) * SCALE).toInt()
+            val faceRows = ((heightDp - 2 * BEZEL_DP) * SCALE).toInt()
 
             assertTrue(
                 needleRows * 10 >= faceRows * MIN_TENTHS,
@@ -56,6 +65,7 @@ class NeedleWindowTest {
         const val SCALE = 2
         const val WIDTH_DP = 120
         const val SHORT_DP = 14
+        const val VERY_SHORT_DP = 10
         const val BEZEL_DP = 4.5f
         const val MIN_TENTHS = 6
     }
