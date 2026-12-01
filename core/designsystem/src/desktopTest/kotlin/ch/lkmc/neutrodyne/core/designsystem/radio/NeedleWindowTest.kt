@@ -26,8 +26,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class NeedleWindowTest {
     @Test
-    fun aShortWindowsNeedleCoversMostOfItsFace() =
-        assertNeedleCoversMostOfItsFace(SHORT_DP)
+    fun aShortWindowsNeedleCoversMostOfItsFace() = assertNeedleCoversMostOfItsFace(SHORT_DP)
 
     /** A face under 12 dp takes the shrinking branch: the marks and needle scale down together. */
     @Test

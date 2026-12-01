@@ -105,8 +105,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import java.awt.Desktop
@@ -114,6 +112,8 @@ import java.awt.Frame
 import java.awt.SystemTray
 import java.awt.desktop.AppReopenedListener
 import java.nio.file.Path
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The desktop's one window (11 Start-up sequence step 6, Window and tray behaviour): titled
