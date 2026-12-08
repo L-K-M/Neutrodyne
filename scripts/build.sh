@@ -17,9 +17,11 @@
 #   scripts/build.sh android         # just this one (naming a target turns an
 #                                    # infeasible target into an error, not a skip)
 #   scripts/build.sh --install       # build the installable set (android + desktop)
-#                                    # and install it: the APK goes to a connected
-#                                    # device via adb, on macOS the app goes to
-#                                    # /Applications/Neutrodyne.app and is revealed
+#                                    # and install it: the APK goes to the one ready
+#                                    # device via adb (several are listed, and
+#                                    # ANDROID_SERIAL picks one), on macOS the app
+#                                    # goes to /Applications/Neutrodyne.app and is
+#                                    # revealed
 #   scripts/build.sh --clean         # remove dist/
 #   scripts/build.sh --check         # print resolved config; build nothing
 #
@@ -157,6 +159,15 @@ if $CHECK; then
   exit 0
 fi
 
+# Prints adb's device listing under a heading, so a failed choice names the
+# devices instead of leaving the reader to run adb by hand.
+report_devices() {
+  local listing="$1" heading="$2"
+  [[ -n "$listing" ]] || return 0
+  echo "$heading" >&2
+  printf '%s\n' "$listing" | sed 's/^/   /' >&2
+}
+
 # ---------------------------------------------------------------------------
 build_android() {
   echo "== android (debug APK, ch.lkmc.neutrodyne.debug) =="
@@ -190,20 +201,47 @@ build_android() {
   if $INSTALL; then
     local adb="${ANDROID_HOME:+$ANDROID_HOME/platform-tools/adb}"
     [[ -n "$adb" && -x "$adb" ]] || adb="$(command -v adb || true)"
-    if [[ -z "$adb" ]] || ! "$adb" devices 2>/dev/null | awk 'NR>1 && $2=="device"' | grep -q .; then
+    local listing="" ready_serials="" ready_count=0 serial=""
+    if [[ -n "$adb" ]]; then
+      # Enumerate devices ourselves: adb reports only that there are several,
+      # without naming them.
+      listing="$("$adb" devices -l 2>/dev/null | sed -e '1d' -e '/^[[:space:]]*$/d')"
+      ready_serials="$(printf '%s\n' "$listing" | awk '$2 == "device" { print $1 }')"
+      ready_count="$(printf '%s\n' "$ready_serials" | awk 'NF { n++ } END { print n + 0 }')"
+      if [[ -n "${ANDROID_SERIAL:-}" ]]; then
+        if printf '%s\n' "$ready_serials" | grep -qxF -- "$ANDROID_SERIAL"; then
+          serial="$ANDROID_SERIAL"
+        else
+          echo "!! android: ANDROID_SERIAL=$ANDROID_SERIAL is not an attached, authorized device or emulator" >&2
+          report_devices "$listing" 'adb devices -l reports:'
+          record "android: install FAILED (ANDROID_SERIAL not ready)"; return 1
+        fi
+      elif [[ "$ready_count" -eq 1 ]]; then
+        serial="$ready_serials"
+      elif [[ "$ready_count" -gt 1 ]]; then
+        echo "!! android: more than one device or emulator is attached:" >&2
+        report_devices "$listing" 'adb devices -l reports:'
+        echo "   Set ANDROID_SERIAL to choose one, for example:" >&2
+        echo "   ANDROID_SERIAL=$(printf '%s\n' "$ready_serials" | awk 'NR == 1') scripts/build.sh --install" >&2
+        record "android: install FAILED (several devices)"; return 1
+      fi
+    fi
+    if [[ -z "$serial" ]]; then
       if was_named android; then
         echo "!! android: no device online — nothing to install to" >&2
+        report_devices "$listing" 'Attached but not ready:'
         record "android: install FAILED (no adb device)"; return 1
       fi
       echo ".. android: install skipped — no connected device (adb devices)"
+      report_devices "$listing" 'Attached but not ready:'
+      return 0
+    fi
+    echo "-- adb -s $serial install -r dist/neutrodyne-$VERSION-android-debug.apk"
+    if "$adb" -s "$serial" install -r "$DIST/neutrodyne-$VERSION-android-debug.apk"; then
+      record "android: installed on $serial"
     else
-      echo "-- adb install -r dist/neutrodyne-$VERSION-android-debug.apk"
-      if "$adb" install -r "$DIST/neutrodyne-$VERSION-android-debug.apk"; then
-        record "android: installed on $("$adb" devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
-      else
-        echo "!! android: adb install failed" >&2
-        record "android: install FAILED (adb)"; return 1
-      fi
+      echo "!! android: adb install failed" >&2
+      record "android: install FAILED (adb)"; return 1
     fi
   fi
 }
