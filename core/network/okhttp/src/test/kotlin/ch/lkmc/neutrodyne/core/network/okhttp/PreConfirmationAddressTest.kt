@@ -38,6 +38,21 @@ class PreConfirmationAddressTest {
         }
     }
 
+    /** RFC 8215's local-use prefix `64:ff9b:1::/96` is judged by its embedded IPv4 too. */
+    @Test fun nat64LocalUseAddressesUseTheEmbeddedIpv4Ranges() {
+        for (host in listOf("64:ff9b:1::c0a8:101", "64:ff9b:1::7f00:1", "64:ff9b:1::a01:203", "64:ff9b:1::a9fe:102")) {
+            assertTrue(isLocalPeerAddress(InetAddress.getByName(host)), host)
+        }
+        for (host in listOf(
+            "64:ff9b:1::808:808",
+            "64:ff9b:1::101:101",
+            "64:ff9b:2::c0a8:101",
+            "64:ff9b:1:0:0:1:808:808",
+        )) {
+            assertFalse(isLocalPeerAddress(InetAddress.getByName(host)), host)
+        }
+    }
+
     @Test fun compatibleIpv6LiteralsAreRefusedBeforeConnect() {
         val destinations = PreConfirmationDestinations(Dns { error("literal must not use DNS") }, localPeer)
         for (host in LOCAL_COMPATIBLE) {

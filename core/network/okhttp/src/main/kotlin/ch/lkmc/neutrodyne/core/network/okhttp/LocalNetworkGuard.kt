@@ -133,6 +133,10 @@ private const val V4_EMBEDDED_OFFSET = 12
 
 /** The first [V4_EMBEDDED_OFFSET] bytes of NAT64's well-known prefix `64:ff9b::/96`. */
 private val NAT64_PREFIX = intArrayOf(0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0)
+
+/** Byte 5 differs between `64:ff9b::/96` (0) and RFC 8215's local-use `64:ff9b:1::/96` (1). */
+private const val NAT64_LOCAL_USE_BYTE_INDEX = 5
+private const val NAT64_LOCAL_USE_BYTE_VALUE = 0x01
 private const val MULTICAST_V4_FIRST_OCTET = 224
 private const val MULTICAST_V6_PREFIX = 0xFF
 
@@ -199,7 +203,14 @@ private fun isLocalPeerV6(b: ByteArray): Boolean {
     // A DNS64 resolver answers with NAT64's well-known prefix 64:ff9b::/96 (RFC 6052), and the
     // gateway forwards to the embedded IPv4 address, which may be on the LAN.
     val nat64 = NAT64_PREFIX.indices.all { (b[it].toInt() and 0xFF) == NAT64_PREFIX[it] }
-    if (v4Mapped || v4Compatible || nat64) return isLocalPeerV4(b, V4_EMBEDDED_OFFSET)
+    // RFC 8215 reserves 64:ff9b:1::/48 for local-use translation; its common /96 sub-prefix
+    // keeps the embedded IPv4 in the last 32 bits, so the same byte offset applies.
+    val nat64LocalUse =
+        NAT64_PREFIX.indices.all { i ->
+            (b[i].toInt() and 0xFF) ==
+                if (i == NAT64_LOCAL_USE_BYTE_INDEX) NAT64_LOCAL_USE_BYTE_VALUE else NAT64_PREFIX[i]
+        }
+    if (v4Mapped || v4Compatible || nat64 || nat64LocalUse) return isLocalPeerV4(b, V4_EMBEDDED_OFFSET)
 
     val b0 = b[0].toInt() and 0xFF
     val b1 = b[1].toInt() and 0xFF
