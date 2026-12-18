@@ -5,6 +5,7 @@ import android.content.Context
 import ch.lkmc.neutrodyne.youtube.engine.EngineCompileMarkers
 import ch.lkmc.neutrodyne.youtube.engine.PreparedEngine
 import ch.lkmc.neutrodyne.youtube.engine.YtxCallException
+import ch.lkmc.neutrodyne.youtube.engine.YtxRateSignal
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -55,7 +56,10 @@ internal class YtxPython(
         id: Long,
     ): String {
         val reply = checkNotNull(host).callAttr("wire_call", method, payload, remainingMs, id).asList()
-        reply[1]?.let { throw YtxCallException(it.toJava(String::class.java)) }
+        reply[1]?.let {
+            val signal = YtxRateSignal.parse(reply.getOrNull(2)?.toJava(String::class.java))
+            throw YtxCallException(it.toJava(String::class.java), signal)
+        }
         return checkNotNull(reply[0]).toJava(String::class.java)
     }
 

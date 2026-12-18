@@ -67,6 +67,8 @@ import ch.lkmc.neutrodyne.core.designsystem.radio.RadioSound
 import ch.lkmc.neutrodyne.core.designsystem.radio.RadioSounds
 import ch.lkmc.neutrodyne.core.designsystem.theme.NeutrodyneTheme
 import ch.lkmc.neutrodyne.core.designsystem.theme.SystemUiState
+import ch.lkmc.neutrodyne.core.testing.TestClock
+import ch.lkmc.neutrodyne.core.ui.LocalUiClock
 import ch.lkmc.neutrodyne.core.ui.resources.Res
 import ch.lkmc.neutrodyne.core.ui.resources.action_mark_played
 import ch.lkmc.neutrodyne.core.ui.resources.action_pause
@@ -590,6 +592,27 @@ class RadioInteractionTest {
         }
 
     @Test
+    fun aShortRadioShowsTheYouTubeWaitAndClearsItAtExpiry() =
+        runDesktopComposeUiTest(width = 320, height = 568) {
+            val clock = TestClock()
+            val state =
+                radioFixture().copy(
+                    phase = PlayerPhase.ERROR,
+                    issue = PlaybackIssue.YOUTUBE_RATE_LIMITED,
+                    youtubeRateLimitedUntil = clock.now() + 61_000,
+                )
+            setContent {
+                CompositionLocalProvider(LocalUiClock provides clock) {
+                    NeutrodyneTheme(SystemUiState.DEFAULT) { RadioScreen(state, RadioActions()) }
+                }
+            }
+            onNodeWithText("YOUTUBE LIMIT · RETRY IN 2 MIN").assertIsDisplayed()
+            clock.nowMs += 61_000
+            mainClock.advanceTimeBy(1_100)
+            onNodeWithText("YOUTUBE · TRY AGAIN").assertIsDisplayed()
+        }
+
+    @Test
     fun transportStatusFollowsTheLoadedPhase() =
         runDesktopComposeUiTest(width = 390, height = 844) {
             var phase by mutableStateOf<PlayerPhase?>(null)
@@ -612,6 +635,9 @@ class RadioInteractionTest {
                 issue = null
             }
             onNodeWithText(getString(Res.string.radio_error)).assertIsDisplayed()
+            runOnIdle { issue = PlaybackIssue.YOUTUBE_RATE_LIMITED }
+            onNodeWithText("YOUTUBE LIMIT · TRY LATER").assertIsDisplayed()
+            onNodeWithText(getString(Res.string.radio_error)).assertDoesNotExist()
             // An issue with a ready phase keeps the transport status but lights the red lamp,
             // as the mini player's error dot does.
             runOnIdle {

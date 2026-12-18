@@ -20,5 +20,5 @@
     <string name="youtube_quality_saver">Data saver</string>
     <string name="youtube_quality_opus">Opus</string>
     <string name="youtube_keep_latest">YouTube episodes to keep</string>
-    <string name="youtube_rate_limited">YouTube is limiting requests from your network. Try again later.</string>
+    <string name="youtube_rate_limited">YouTube is limiting requests. Try again in %1$d min.</string>
 </resources>

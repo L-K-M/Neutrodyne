@@ -57,6 +57,7 @@ public data class RadioState(
     /** The local start runs before a player snapshot is available, including during pre-play sync. */
     val startingEpisodeId: Long? = null,
     val playWhenReadyEpisodeId: Long? = null,
+    val youtubeRateLimitedUntil: Long? = null,
 ) {
     public val starting: Boolean get() = selectedId != null && startingEpisodeId == selectedId
     public val switchOn: Boolean get() =
