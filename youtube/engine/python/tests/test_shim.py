@@ -214,6 +214,29 @@ class BridgeTests(unittest.TestCase):
                 invoke(bridge, 'resolve', videoId=VIDEO_ID)
                 self.assertEqual(len(calls), 2)
 
+    def test_shared_watch_with_only_storyboards_preserves_the_audio_failure(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Storyboards(FakeYdl):
+            def extract_info(self, url, **options):
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise AssertionError('watch never released')
+                self.options['logger'].warning("Sign in to confirm you're not a bot")
+                return {'formats': [{'format_id': 'sb0', 'acodec': 'none', 'vcodec': 'none'}]}
+
+        bridge = Bridge(ydl_factory=lambda options: Storyboards()(options))
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            owner = pool.submit(invoke, bridge, 'facts', videoId=VIDEO_ID)
+            self.assertTrue(entered.wait(timeout=5))
+            ready = next(iter(bridge._watches.values())).ready
+            wait = ready.wait
+            with patch.object(ready, 'wait', side_effect=lambda timeout: release.set() or wait(timeout)):
+                with self.assertRaisesRegex(ShimError, 'RATE_LIMITED') as caught:
+                    invoke(bridge, videoId=VIDEO_ID)
+            self.assertEqual(caught.exception.rate_signal, 'BOT_CHECK')
+            owner.result()
+
     def test_cancelling_chapter_waiter_does_not_cancel_playback(self):
         entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
 

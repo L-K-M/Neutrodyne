@@ -73,7 +73,7 @@ def call_scope(state):
 
 
 class _Logger:
-    # Raw warnings are retained only for this call's classification, never logged or returned.
+    # Raw warnings are retained only to classify this extraction, never logged or returned.
     def warning(self, message):
         state = current_call()
         if len(state.warnings) < 64:
@@ -239,6 +239,7 @@ class _Watch:
     method: str
     ready: threading.Event = field(default_factory=threading.Event)
     info: dict | None = None
+    warnings: tuple = field(default=(), repr=False)
 
 
 @dataclass
@@ -347,9 +348,12 @@ class Bridge:
             while not pending.ready.wait(0.05):
                 state.check()
                 if state.clock() >= end:
-                    break
+                    return self._extract(worker, url)
             state.check()
             if pending.info is not None:
+                # A non-empty list can contain only storyboards. Resolve still
+                # needs the original warning to explain why audio is missing.
+                state.warnings.extend(pending.warnings)
                 return pending.info
             return self._extract(worker, url)
 
@@ -357,6 +361,7 @@ class Bridge:
             info = self._extract(worker, url)
             if info.get('formats') and not state.replay_miss:
                 owner.info = info
+                owner.warnings = tuple(state.warnings)
             return info
         finally:
             with self._lock:
