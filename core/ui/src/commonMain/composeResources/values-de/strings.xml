@@ -689,6 +689,9 @@
     <string name="radio_buffering">LÄDT</string>
     <string name="radio_ended">BEENDET</string>
     <string name="radio_error">WIEDERGABEFEHLER</string>
+    <string name="radio_youtube_limit">YOUTUBE-LIMIT · BITTE WARTEN</string>
+    <string name="radio_youtube_wait">YOUTUBE-LIMIT · NOCH %1$d MIN</string>
+    <string name="radio_youtube_retry">YOUTUBE · ERNEUT VERSUCHEN</string>
     <string name="radio_play">Abspielen</string>
     <string name="radio_switch_on">EIN</string>
     <string name="settings_step_up">%1$s erhöhen</string>

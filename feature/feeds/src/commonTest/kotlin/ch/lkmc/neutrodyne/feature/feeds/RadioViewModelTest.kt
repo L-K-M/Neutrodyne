@@ -11,6 +11,7 @@ import ch.lkmc.neutrodyne.core.model.FeedSource
 import ch.lkmc.neutrodyne.core.model.GroupDraft
 import ch.lkmc.neutrodyne.core.model.RowLive
 import ch.lkmc.neutrodyne.core.model.settings.PlaybackSettingKeys
+import ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys
 import ch.lkmc.neutrodyne.core.testing.FakeEpisodeLiveStateSource
 import ch.lkmc.neutrodyne.core.testing.FakeEpisodeRepository
 import ch.lkmc.neutrodyne.core.testing.FakeFeedRepository
@@ -274,6 +275,17 @@ class RadioViewModelTest : MainDispatcherTest() {
                 runCurrent()
                 model.seek(90_000)
                 assertEquals(75_000L, model.state.value.elapsedMs)
+            }
+        }
+
+    @Test fun radioTracksTheSavedYouTubeDeadlineAndItsReset() =
+        runTest {
+            settings.set(YouTubeSettingKeys.RATE_LIMITED_UNTIL, 123_000L)
+            withRadio { model, _ ->
+                assertEquals(123_000L, model.state.value.youtubeRateLimitedUntil)
+                settings.set(YouTubeSettingKeys.RATE_LIMITED_UNTIL, 0L)
+                runCurrent()
+                assertEquals(0L, model.state.value.youtubeRateLimitedUntil)
             }
         }
 

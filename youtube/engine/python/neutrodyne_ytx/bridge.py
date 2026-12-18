@@ -21,7 +21,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.version import __version__
 
 from . import SHIM_API_VERSION
-from .errors import Code, ShimError, classify
+from .errors import Code, ShimError, classify_error
 
 PAYLOAD_BYTES = 16 * 1024
 RESULT_BYTES = 128 * 1024
@@ -73,7 +73,7 @@ def call_scope(state):
 
 
 class _Logger:
-    # Raw warnings are retained only for this call's classification, never logged or returned.
+    # Raw warnings are retained only to classify this extraction, never logged or returned.
     def warning(self, message):
         state = current_call()
         if len(state.warnings) < 64:
@@ -235,6 +235,14 @@ class _Worker:
 
 
 @dataclass
+class _Watch:
+    method: str
+    ready: threading.Event = field(default_factory=threading.Event)
+    info: dict | None = None
+    warnings: tuple = field(default=(), repr=False)
+
+
+@dataclass
 class _Cursor:
     entries: object
     worker: _Worker
@@ -254,6 +262,7 @@ class Bridge:
         self._expected_handlers = expected_handlers
         self._workers = threading.local()
         self._cursors = OrderedDict()
+        self._watches = {}
         self._lock = threading.RLock()
 
     def _worker(self, ctx):
@@ -296,7 +305,7 @@ class Bridge:
                 state.check()
             if state is not None and state.replay_miss:
                 raise ShimError(Code.EXTRACTION) from None
-            raise ShimError(classify(warnings=state.warnings if state else (), error=error)) from None
+            raise classify_error(warnings=state.warnings if state else (), error=error) from None
 
     @staticmethod
     def _context(request):
@@ -318,6 +327,48 @@ class Bridge:
             raise ShimError(Code.EXTRACTION)
         return result
 
+    def _watch_info(self, worker, method, video_id):
+        # The player requests chapter notes and audio on separate workers. Pair only
+        # overlapping complementary calls. A fresh resolve must never join another
+        # resolve (including a retry after a refused media URL).
+        state = current_call()
+        key = (video_id, *(state.ctx.get(k) for k in ('hl', 'gl', 'ua', 'ipFamily')))
+        url = 'https://www.youtube.com/watch?v=' + video_id
+        with self._lock:
+            pending = self._watches.get(key)
+            if pending is not None and pending.method != method:
+                del self._watches[key]
+            else:
+                pending = None
+                owner = self._watches[key] = _Watch(method)
+        if pending is not None:
+            # The caller owns its cancellation and HTTP bridge. Never inherit an
+            # interrupted request or block playback for the full facts deadline.
+            end = state.clock() + 5
+            while not pending.ready.wait(0.05):
+                state.check()
+                if state.clock() >= end:
+                    return self._extract(worker, url)
+            state.check()
+            if pending.info is not None:
+                # A non-empty list can contain only storyboards. Resolve still
+                # needs the original warning to explain why audio is missing.
+                state.warnings.extend(pending.warnings)
+                return pending.info
+            return self._extract(worker, url)
+
+        try:
+            info = self._extract(worker, url)
+            if info.get('formats') and not state.replay_miss:
+                owner.info = info
+                owner.warnings = tuple(state.warnings)
+            return info
+        finally:
+            with self._lock:
+                if self._watches.get(key) is owner:
+                    del self._watches[key]
+            owner.ready.set()
+
     def _dispatch(self, method, request, worker):
         if method == 'ping':
             return {'ready': True}
@@ -332,19 +383,19 @@ class Bridge:
             video_id = request.get('videoId')
             if not isinstance(video_id, str) or not VIDEO.fullmatch(video_id):
                 raise ShimError(Code.UNAVAILABLE)
-            info = self._extract(worker, 'https://www.youtube.com/watch?v=' + video_id)
+            info = self._watch_info(worker, method, video_id)
             result = _metadata(info, video_id)
             if method == 'facts':
-                reason = classify(info, current_call().warnings)
-                if not info.get('formats') and reason not in (Code.EXTRACTION, Code.UPCOMING, Code.LIVE):
-                    raise ShimError(reason)
+                if not info.get('formats'):
+                    failure = classify_error(info, current_call().warnings)
+                    if failure.code not in (Code.EXTRACTION, Code.UPCOMING, Code.LIVE):
+                        raise failure
                 description, truncated = _description(info.get('description'))
                 result.update(title=_text(info.get('title')), description=description, descriptionTruncated=truncated)
                 return result
             formats = _formats(info)
-            reason = classify(info, current_call().warnings)
             if info.get('live_status') in ('is_upcoming', 'is_live', 'post_live') or not formats:
-                raise ShimError(reason)
+                raise classify_error(info, current_call().warnings)
             result.update(ageLimit=_integer(info.get('age_limit')), formats=formats)
             return result
         if method == 'lookup':

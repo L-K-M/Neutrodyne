@@ -112,7 +112,12 @@ import ch.lkmc.neutrodyne.core.ui.resources.radio_starting
 import ch.lkmc.neutrodyne.core.ui.resources.radio_switch_off
 import ch.lkmc.neutrodyne.core.ui.resources.radio_switch_on
 import ch.lkmc.neutrodyne.core.ui.resources.radio_untuned
+import ch.lkmc.neutrodyne.core.ui.resources.radio_youtube_limit
+import ch.lkmc.neutrodyne.core.ui.resources.radio_youtube_retry
+import ch.lkmc.neutrodyne.core.ui.resources.radio_youtube_wait
 import ch.lkmc.neutrodyne.core.ui.root.spokenPosition
+import ch.lkmc.neutrodyne.core.ui.youtubeWaitMinutes
+import ch.lkmc.neutrodyne.playback.api.PlaybackIssue
 import ch.lkmc.neutrodyne.playback.api.PlayerPhase
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.PI
@@ -156,7 +161,18 @@ internal fun RadioPlayer(
 
             else -> Res.string.radio_ready
         }
-    val statusText = stringResource(status)
+    val limited = status == Res.string.radio_error && state.issue == PlaybackIssue.YOUTUBE_RATE_LIMITED
+    val statusText =
+        if (limited) {
+            val minutes = youtubeWaitMinutes(state.youtubeRateLimitedUntil)
+            when {
+                minutes > 0 -> stringResource(Res.string.radio_youtube_wait, minutes)
+                state.youtubeRateLimitedUntil == null -> stringResource(Res.string.radio_youtube_limit)
+                else -> stringResource(Res.string.radio_youtube_retry)
+            }
+        } else {
+            stringResource(status)
+        }
     Column(modifier.fillMaxWidth()) {
         Box(
             Modifier
@@ -179,9 +195,9 @@ internal fun RadioPlayer(
                     .dialPaper()
                     .padding(if (compact) 9.dp else 12.dp),
             ) {
-                if (!short) {
+                if (!short || limited) {
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().padding(top = if (limited && compact) 4.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

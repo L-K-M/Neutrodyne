@@ -711,6 +711,9 @@
     <string name="radio_buffering">BUFFERING</string>
     <string name="radio_ended">ENDED</string>
     <string name="radio_error">PLAYBACK ERROR</string>
+    <string name="radio_youtube_limit">YOUTUBE LIMIT · TRY LATER</string>
+    <string name="radio_youtube_wait">YOUTUBE LIMIT · RETRY IN %1$d MIN</string>
+    <string name="radio_youtube_retry">YOUTUBE · TRY AGAIN</string>
     <string name="radio_play">Play</string>
     <string name="radio_switch_on">ON</string>
     <string name="settings_step_up">Increase %1$s</string>

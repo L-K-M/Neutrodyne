@@ -28,6 +28,7 @@ import ch.lkmc.neutrodyne.core.model.RowLive
 import ch.lkmc.neutrodyne.core.model.settings.AppearanceSettingKeys
 import ch.lkmc.neutrodyne.core.model.settings.PlaybackSettingKeys
 import ch.lkmc.neutrodyne.core.model.settings.StreamOnMetered
+import ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys
 import ch.lkmc.neutrodyne.core.ui.PlaybackActions
 import ch.lkmc.neutrodyne.core.ui.UiText
 import ch.lkmc.neutrodyne.core.ui.UserMessages
@@ -143,6 +144,11 @@ public class RadioViewModel(
     }
 
     init {
+        viewModelScope.launch {
+            settings.observe(YouTubeSettingKeys.RATE_LIMITED_UNTIL).collect { until ->
+                mutableState.value = state.value.copy(youtubeRateLimitedUntil = until)
+            }
+        }
         viewModelScope.launch {
             combine(
                 settings.observe(PlaybackSettingKeys.SKIP_BACK_MS),

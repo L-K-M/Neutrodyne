@@ -129,7 +129,12 @@ class YtxService : Service() {
                         if (startFailure) {
                             Log.w(TAG, failure) { "Engine host call $method failed before the host was configured" }
                         }
-                        val detail = if (startFailure) startFailureDetail(failure) else null
+                        val detail =
+                            when {
+                                startFailure -> startFailureDetail(failure)
+                                code == "RATE_LIMITED" -> (failure as? YtxCallException)?.rateSignal?.name
+                                else -> null
+                            }
                         runCatching { callback.onError(id, code, detail) }
                     } finally {
                         calls.remove(id, engineId)

@@ -68,4 +68,6 @@ def wire_call(method, payload, remaining_ms, call_id):
     try:
         return [call(method, payload, remaining_ms, call_id), None]
     except ShimError as error:
+        if error.rate_signal:
+            return [None, error.code, error.rate_signal]
         return [None, error.code]

@@ -24,6 +24,7 @@ import ch.lkmc.neutrodyne.youtube.engine.YtxControlRequest
 import ch.lkmc.neutrodyne.youtube.engine.YtxDeadline
 import ch.lkmc.neutrodyne.youtube.engine.YtxLimits
 import ch.lkmc.neutrodyne.youtube.engine.YtxMethod
+import ch.lkmc.neutrodyne.youtube.engine.YtxRateSignal
 import ch.lkmc.neutrodyne.youtube.engine.YtxTransport
 import ch.lkmc.neutrodyne.youtube.ytdlp.ytx.BinderPayloads
 import ch.lkmc.neutrodyne.youtube.ytdlp.ytx.IYtxCallback
@@ -70,6 +71,7 @@ class BinderYtxTransport internal constructor(
     ) : this(AndroidYtxConnection(context.applicationContext, store), store, clock, scope, ping, settings)
 
     private class Pending(
+        val method: YtxMethod,
         val result: CompletableDeferred<String> = CompletableDeferred(),
         var watchdog: Job? = null,
     )
@@ -119,7 +121,7 @@ class BinderYtxTransport internal constructor(
                 synchronized(lock) {
                     idle?.cancel()
                     val id = nextId++
-                    val call = Pending()
+                    val call = Pending(method)
                     pending[id] = call
                     call.watchdog =
                         scope.launch {
@@ -301,6 +303,11 @@ class BinderYtxTransport internal constructor(
                 code: String,
                 message: String?,
             ) {
+                if (code == "RATE_LIMITED") {
+                    val method = synchronized(lock) { pending[callId]?.method } ?: return
+                    val signal = YtxRateSignal.parse(message)?.name ?: "UNKNOWN"
+                    Log.w(TAG) { "YouTube rate limit during ${method.wireName} ($signal)" }
+                }
                 finish(callId, null, code)
             }
         }

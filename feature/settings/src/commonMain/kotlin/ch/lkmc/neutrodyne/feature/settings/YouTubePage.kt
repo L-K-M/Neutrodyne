@@ -27,12 +27,12 @@ import ch.lkmc.neutrodyne.core.model.ExternalReason
 import ch.lkmc.neutrodyne.core.model.settings.SettingKey
 import ch.lkmc.neutrodyne.core.model.settings.YouTubeAudioQuality
 import ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys
-import ch.lkmc.neutrodyne.core.ui.LocalUiClock
 import ch.lkmc.neutrodyne.core.ui.SettingsChoiceRow
 import ch.lkmc.neutrodyne.core.ui.SettingsSwitchRow
 import ch.lkmc.neutrodyne.core.ui.asString
 import ch.lkmc.neutrodyne.core.ui.downloadExternalReasonText
 import ch.lkmc.neutrodyne.core.ui.root.LocalSnackbarHost
+import ch.lkmc.neutrodyne.core.ui.youtubeWaitMinutes
 import ch.lkmc.neutrodyne.feature.settings.resources.Res
 import ch.lkmc.neutrodyne.feature.settings.resources.settings_save_failed
 import ch.lkmc.neutrodyne.feature.settings.resources.youtube_audio_quality
@@ -146,11 +146,14 @@ internal fun YouTubePage(
                 }
             }
         }
-        if ((engineHealth?.rateLimitedUntil ?: 0) > LocalUiClock.current.now()) {
-            Text(stringResource(Res.string.youtube_rate_limited), TextInset)
+        val waitMinutes = youtubeWaitMinutes(engineHealth?.rateLimitedUntil)
+        if (waitMinutes > 0) {
+            Text(stringResource(Res.string.youtube_rate_limited, waitMinutes), TextInset)
         }
         if (engineHealth?.breaker == BreakerState.OPEN) {
             Text(stringResource(Res.string.youtube_breaker_open), TextInset)
+        }
+        if (waitMinutes > 0 || engineHealth?.breaker == BreakerState.OPEN) {
             TextButton(onClick = { health?.retryNow() }) {
                 Text(stringResource(Res.string.youtube_engine_retry))
             }

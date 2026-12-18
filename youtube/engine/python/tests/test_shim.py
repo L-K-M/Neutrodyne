@@ -17,7 +17,7 @@ from yt_dlp.utils import DownloadError, ExtractorError, GeoRestrictedError
 
 from neutrodyne_ytx.bridge import (Bridge, CallState, call_scope, current_call, fixed_options, DESCRIPTION_BYTES,
                                    RESULT_BYTES)
-from neutrodyne_ytx.errors import Code, ShimError, classify
+from neutrodyne_ytx.errors import Code, ShimError, classify_error
 from neutrodyne_ytx.okhttp_rh import install, NeutrodyneOkHttpRH
 from neutrodyne_ytx.replay import ReplayRH, Mode, request_key, scrub
 from neutrodyne_ytx.selftest import probe
@@ -179,6 +179,89 @@ for _scenario in sorted(path.name for path in FIXTURES.iterdir() if path.is_dir(
 
 
 class BridgeTests(unittest.TestCase):
+    def test_chapters_and_stream_share_only_an_overlapping_watch_request(self):
+        for first, second in [('resolve', 'facts'), ('facts', 'resolve')]:
+            entered, release = threading.Event(), threading.Event()
+            calls = []
+
+            class Watch(FakeYdl):
+                def extract_info(self, url, **options):
+                    calls.append(url)
+                    entered.set()
+                    if not release.wait(timeout=5):
+                        raise AssertionError('watch never released')
+                    return {'description': 'chapters', 'formats': [{
+                        'format_id': '140', 'url': 'https://example.invalid/audio',
+                        'vcodec': 'none', 'acodec': 'mp4a.40.2',
+                    }]}
+
+            bridge = Bridge(ydl_factory=lambda options: Watch()(options))
+            with self.subTest(first=first), concurrent.futures.ThreadPoolExecutor(2) as pool:
+                owner = pool.submit(invoke, bridge, first, videoId=VIDEO_ID)
+                self.assertTrue(entered.wait(timeout=5))
+                # Release the owner only once its complementary call is waiting.
+                ready = next(iter(bridge._watches.values())).ready
+                wait = ready.wait
+                with patch.object(ready, 'wait', side_effect=lambda timeout: release.set() or wait(timeout)):
+                    waiter = pool.submit(invoke, bridge, second, videoId=VIDEO_ID)
+                    waiter.result(timeout=5)
+                replies = {first: owner.result(), second: waiter.result()}
+                self.assertEqual(replies['facts']['description'], 'chapters')
+                self.assertNotIn('formats', replies['facts'])
+                self.assertEqual(replies['resolve']['formats'][0]['formatId'], '140')
+                self.assertNotIn('description', replies['resolve'])
+                self.assertEqual(len(calls), 1)
+                invoke(bridge, 'resolve', videoId=VIDEO_ID)
+                self.assertEqual(len(calls), 2)
+
+    def test_shared_watch_with_only_storyboards_preserves_the_audio_failure(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Storyboards(FakeYdl):
+            def extract_info(self, url, **options):
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise AssertionError('watch never released')
+                self.options['logger'].warning("Sign in to confirm you're not a bot")
+                return {'formats': [{'format_id': 'sb0', 'acodec': 'none', 'vcodec': 'none'}]}
+
+        bridge = Bridge(ydl_factory=lambda options: Storyboards()(options))
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            owner = pool.submit(invoke, bridge, 'facts', videoId=VIDEO_ID)
+            self.assertTrue(entered.wait(timeout=5))
+            ready = next(iter(bridge._watches.values())).ready
+            wait = ready.wait
+            with patch.object(ready, 'wait', side_effect=lambda timeout: release.set() or wait(timeout)):
+                with self.assertRaisesRegex(ShimError, 'RATE_LIMITED') as caught:
+                    invoke(bridge, videoId=VIDEO_ID)
+            self.assertEqual(caught.exception.rate_signal, 'BOT_CHECK')
+            owner.result()
+
+    def test_cancelling_chapter_waiter_does_not_cancel_playback(self):
+        entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
+
+        class Watch(FakeYdl):
+            def extract_info(self, url, **options):
+                entered.set()
+                if not release.wait(timeout=5):
+                    raise AssertionError('watch never released')
+                return {'formats': [{'format_id': '140', 'url': 'https://example.invalid/audio',
+                                     'vcodec': 'none', 'acodec': 'mp4a.40.2'}]}
+
+        bridge = Bridge(ydl_factory=lambda options: Watch()(options))
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(invoke, bridge, 'resolve', videoId=VIDEO_ID)
+            self.assertTrue(entered.wait(timeout=5))
+            try:
+                ready = next(iter(bridge._watches.values())).ready
+                with patch.object(ready, 'wait', side_effect=lambda timeout: cancel.set()):
+                    with self.assertRaisesRegex(ShimError, 'CANCELLED'):
+                        bridge.call('facts', payload(videoId=VIDEO_ID), time.monotonic() + 5, 2, cancel)
+            finally:
+                release.set()
+            self.assertEqual(owner.result()['formats'][0]['formatId'], '140')
+            self.assertFalse(bridge._watches)
+
     def test_options_and_process_false(self):
         fake = FakeYdl({'title': 'synthetic'})
         invoke(Bridge(ydl_factory=fake), 'facts', videoId=VIDEO_ID)
@@ -422,6 +505,30 @@ class CursorTests(unittest.TestCase):
 
 
 class ErrorTests(unittest.TestCase):
+    def test_generic_retry_request_cannot_pause_other_videos(self):
+        for info, message, expected in [
+            ({}, 'Temporary issue, please try again later', Code.NETWORK),
+            ({'availability': 'private'}, 'Please try again later', Code.PRIVATE),
+            ({}, 'Video unavailable. Please try again later', Code.NETWORK),
+            ({}, 'Sign in to confirm your age. Try again later.', Code.AGE_RESTRICTED),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(ShimError, expected.value):
+                invoke(Bridge(ydl_factory=FakeYdl(info, message)), videoId=VIDEO_ID)
+
+    def test_android_rate_signal_never_returns_the_warning(self):
+        from neutrodyne_ytx import host_chaquopy
+        for warning, signal in [
+            ('HTTP Error 429: Too Many Requests', 'HTTP_429'),
+            ('Sign in to confirm you’re not a bot', 'BOT_CHECK'),
+            ('YouTube is requiring a captcha challenge', 'BOT_CHECK'),
+            ('This content isn’t available, try again later', 'SESSION_LIMIT'),
+            ('The current session has been rate-limited by YouTube', 'SESSION_LIMIT'),
+        ]:
+            fake = FakeYdl(warning=warning + ' https://example.invalid/?private')
+            with self.subTest(warning=warning), patch.object(host_chaquopy, '_bridge', Bridge(ydl_factory=fake)):
+                reply = host_chaquopy.wire_call('resolve', payload(videoId=VIDEO_ID), 5000, 1)
+                self.assertEqual(reply, [None, 'RATE_LIMITED', signal])
+
     def test_structured_and_warning_vectors(self):
         vectors = [({'age_limit': 18}, (), Code.AGE_RESTRICTED),
                    ({'availability': 'subscriber_only'}, (), Code.MEMBERS_ONLY),
@@ -449,9 +556,9 @@ class ErrorTests(unittest.TestCase):
                             (HTTPError(Response(io.BytesIO(), 'https://example.invalid', {}, 429)), Code.RATE_LIMITED),
                             (HTTPError(Response(io.BytesIO(), 'https://example.invalid', {}, 503)), Code.NETWORK),
                             (ExtractorError('Private video'), Code.PRIVATE), (ValueError('unknown'), Code.EXTRACTION)]:
-            self.assertEqual(classify(error=error), code)
+            self.assertEqual(classify_error(error=error).code, code)
             wrapped = DownloadError('generic', exc_info=(type(error), error, None))
-            self.assertEqual(classify(error=wrapped), code)
+            self.assertEqual(classify_error(error=wrapped).code, code)
 
 
 class SyntheticErrorReplayTests(unittest.TestCase):

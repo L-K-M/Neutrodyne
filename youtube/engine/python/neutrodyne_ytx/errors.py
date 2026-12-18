@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Unlicense
 """Wire codes only leave Python. Extractor messages can contain signed URLs."""
 
+import re
 from enum import Enum
 
 from yt_dlp.networking.exceptions import HTTPError, TransportError
@@ -26,8 +27,9 @@ class Code(str, Enum):
 
 
 class ShimError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, rate_signal=None):
         self.code = Code(code).value
+        self.rate_signal = rate_signal
         super().__init__(self.code)
 
 
@@ -41,15 +43,23 @@ def _causes(error):
         error = (exc_info[1] if exc_info else None) or getattr(error, 'cause', None) or error.__cause__
 
 
-def classify(info=None, warnings=(), error=None):
+def classify_error(info=None, warnings=(), error=None):
     info = info or {}
     causes = list(_causes(error))
     text = '\n'.join([str(e) for e in causes] + list(warnings)).lower().replace('’', "'")
-    # Rate limits must precede generic unavailable/private messages in the same player reason.
-    if any(isinstance(e, HTTPError) and e.status == 429 for e in causes) or any(s in text for s in (
-        "confirm you're not a bot", 'try again later', 'rate-limited', 'rate limited', 'captcha challenge',
-    )):
-        return Code.RATE_LIMITED
+    # Only explicit throttling can pause every video. yt-dlp may swallow the HTTP
+    # exception and retain only its warning when ignore_no_formats_error is set.
+    if any(isinstance(e, HTTPError) and e.status == 429 for e in causes) or re.search(r'\bhttp (?:error )?429\b', text):
+        return ShimError(Code.RATE_LIMITED, 'HTTP_429')
+    if "confirm you're not a bot" in text or 'captcha challenge' in text:
+        return ShimError(Code.RATE_LIMITED, 'BOT_CHECK')
+    if ("this content isn't available, try again later" in text or
+            re.search(r'\brate[ -]limited\b', text)):
+        return ShimError(Code.RATE_LIMITED, 'SESSION_LIMIT')
+    return ShimError(_other_failure(info, causes, text))
+
+
+def _other_failure(info, causes, text):
     if (info.get('age_limit') or 0) >= 18 or 'confirm your age' in text or 'age-restricted' in text:
         return Code.AGE_RESTRICTED
     if info.get('availability') in ('subscriber_only', 'premium_only') or any(s in text for s in (
@@ -68,9 +78,14 @@ def classify(info=None, warnings=(), error=None):
         return Code.LIVE
     if any(s in text for s in ('made for kids', 'made-for-kids')):
         return Code.KIDS_ONLY
-    if any(s in text for s in ('video unavailable', 'video has been removed')) or ('account' in text and 'terminated' in text) or any(
+    if 'video has been removed' in text or ('account' in text and 'terminated' in text) or any(
         isinstance(e, HTTPError) and e.status == 404 for e in causes
     ):
+        return Code.UNAVAILABLE
+    # A generic retry prompt is temporary even if prefixed with "Video unavailable".
+    if 'try again later' in text:
+        return Code.NETWORK
+    if 'video unavailable' in text:
         return Code.UNAVAILABLE
     if any(isinstance(e, (TransportError, TimeoutError)) or isinstance(e, HTTPError) and e.status >= 500 for e in causes):
         return Code.NETWORK

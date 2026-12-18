@@ -100,9 +100,22 @@ enum class YtxCode {
     ENGINE_UNAVAILABLE,
 }
 
+/** Only these fixed identifiers may accompany RATE_LIMITED across the Android host boundary. */
+enum class YtxRateSignal {
+    BOT_CHECK,
+    HTTP_429,
+    SESSION_LIMIT,
+    ;
+
+    companion object {
+        fun parse(value: String?): YtxRateSignal? = entries.firstOrNull { it.name == value }
+    }
+}
+
 /** Raw messages may contain signed URLs/cookies. Unknown wire codes map to EXTRACTION in W5. */
 class YtxCallException(
     val code: String,
+    val rateSignal: YtxRateSignal? = null,
 ) : Exception("YouTube engine call failed") {
     override fun toString(): String = "YtxCallException(redacted)"
 }

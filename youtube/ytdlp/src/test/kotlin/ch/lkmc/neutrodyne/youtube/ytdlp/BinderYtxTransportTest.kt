@@ -101,6 +101,35 @@ class BinderYtxTransportTest {
             assertEquals(HostExit.START_FAILED, f.transport.status.value.lastExit)
         }
 
+    @Test fun rateLimitDiagnosticsOnlyIncludeKnownSignalsAndTheLocalMethod() =
+        runTest {
+            val records = mutableListOf<String>()
+            Log.install(
+                LogSink { level, tag, message ->
+                    if (tag == "BinderYtxTransport" &&
+                        level == LogLevel.WARN
+                    ) {
+                        records += message
+                    }
+                },
+            )
+            try {
+                val f = Fixture(this)
+                for (detail in listOf("BOT_CHECK", "private text", "HTTP_429", "SESSION_LIMIT")) {
+                    f.endpoint.rateLimit = detail
+                    assertEquals("RATE_LIMITED", assertFailsWith<YtxCallException> { f.call(1000) }.code)
+                }
+                assertEquals(
+                    listOf("BOT_CHECK", "UNKNOWN", "HTTP_429", "SESSION_LIMIT")
+                        .map { "YouTube rate limit during resolve ($it)" },
+                    records,
+                )
+                f.transport.shutdown()
+            } finally {
+                Log.install()
+            }
+        }
+
     @Test fun countedStartFailureLogsItsStepElapsedTimeAndCause() =
         runTest {
             val records = mutableListOf<Pair<LogLevel, String>>()
@@ -306,6 +335,7 @@ class BinderYtxTransportTest {
         var answer = false
         var ping = true
         var pingError: String? = null
+        var rateLimit: String? = null
         val cancelled = mutableListOf<Long>()
         val calls = mutableListOf<Long>()
 
@@ -324,6 +354,7 @@ class BinderYtxTransportTest {
                 if (pingError == null && ping) callback?.onResult(id, """{"ready":true}""")
             }
             if (method != "ping" && answer) callback?.onResult(id, "{}")
+            if (method != "ping") rateLimit?.let { callback?.onError(id, "RATE_LIMITED", it) }
         }
 
         override fun cancel(id: Long) {

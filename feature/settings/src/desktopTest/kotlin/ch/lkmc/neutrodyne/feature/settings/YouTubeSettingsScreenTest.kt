@@ -17,7 +17,9 @@ import ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys
 import ch.lkmc.neutrodyne.core.navigation.LocalAppNavigator
 import ch.lkmc.neutrodyne.core.testing.FakeSettingsRepository
 import ch.lkmc.neutrodyne.core.testing.FakeYouTubeCapabilitiesSource
+import ch.lkmc.neutrodyne.core.testing.TestClock
 import ch.lkmc.neutrodyne.core.testing.navigation.RecordingAppNavigator
+import ch.lkmc.neutrodyne.core.ui.LocalUiClock
 import ch.lkmc.neutrodyne.core.ui.root.LocalSnackbarHost
 import ch.lkmc.neutrodyne.youtube.api.YouTubeCapabilities
 import kotlinx.coroutines.runBlocking
@@ -112,6 +114,7 @@ class YouTubeSettingsScreenTest {
                         LocalLifecycleOwner provides owner,
                         LocalAppNavigator provides RecordingAppNavigator(),
                         LocalSnackbarHost provides SnackbarHostState(),
+                        LocalUiClock provides TestClock(),
                     ) { YouTubePage(settings, caps, PlatformKind.ANDROID, engine, health) }
                 }
                 onNodeWithText("Engine 2026.08.19 (bundled)").assertExists()
@@ -125,6 +128,21 @@ class YouTubeSettingsScreenTest {
                 )
                 onNodeWithText("Try now").performClick()
                 kotlin.test.assertEquals(1, health.retries)
+                runOnIdle {
+                    health.state.value =
+                        ch.lkmc.neutrodyne.youtube.api.YouTubeHealthState(
+                            rateLimitedUntil = TestClock.DEFAULT_NOW + 61_000,
+                        )
+                }
+                onNodeWithText("YouTube is limiting requests. Try again in 2 min.").assertExists()
+                onNodeWithText("Try now").performClick()
+                kotlin.test.assertEquals(2, health.retries)
+                runOnIdle {
+                    health.state.value =
+                        ch.lkmc.neutrodyne.youtube.api
+                            .YouTubeHealthState()
+                }
+                onNodeWithText("Try now").assertDoesNotExist()
                 onNodeWithText("Play YouTube in the app").performClick()
                 waitForIdle()
                 assertFalse(runBlocking { settings.get(YouTubeSettingKeys.ENGINE_ENABLED) })
