@@ -614,6 +614,27 @@ def parse_index_release(
     )
 
 
+def _rate_limit_detail(response: TransportResponse) -> str:
+    """Rate-limit context for a throttled answer, when GitHub sent the headers.
+
+    ``resolve`` runs unauthenticated by design, so a shared runner IP can
+    exhaust the anonymous limit; the bare status alone cannot distinguish
+    that from a permission failure.
+    """
+    if response.status not in (403, 429):
+        return ""
+    remaining = response.header("x-ratelimit-remaining")
+    reset = response.header("x-ratelimit-reset")
+    if remaining is None and reset is None:
+        return ""
+    parts = []
+    if remaining is not None:
+        parts.append(f"x-ratelimit-remaining={remaining}")
+    if reset is not None:
+        parts.append(f"x-ratelimit-reset={reset}")
+    return f" ({', '.join(parts)})"
+
+
 def resolve_index(
     transport: GitHubTransport,
     *,
@@ -638,7 +659,10 @@ def resolve_index(
     if response.status == 404:
         return None
     if response.status != 200:
-        raise IndexDiscoveryError(f"index request failed with HTTP {response.status}")
+        raise IndexDiscoveryError(
+            f"index request failed with HTTP {response.status}"
+            f"{_rate_limit_detail(response)}"
+        )
     try:
         document = json.loads(response.body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as invalid:
