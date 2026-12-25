@@ -578,6 +578,25 @@ class RecordingEnv(dict):
         return super().get(key, default)
 
 
+class _StubTransport:
+    """A transport that answers every request with one canned response."""
+
+    def __init__(self, response):
+        self._response = response
+
+    def request(
+        self,
+        method,
+        url,
+        *,
+        headers=None,
+        body=None,
+        max_response_bytes,
+        timeout_seconds=None,
+    ):
+        return self._response
+
+
 class IndexReaderTests(unittest.TestCase):
     def setUp(self):
         self.files = make_files()
@@ -599,6 +618,39 @@ class IndexReaderTests(unittest.TestCase):
         )
         self.assertEqual(1, len(self.fake.requests))
         self.assertEqual("GET", self.fake.requests[0]["method"])
+
+    def test_throttled_index_error_carries_the_rate_limit_context(self):
+        # resolve runs unauthenticated by design, so a shared runner IP can
+        # exhaust the anonymous limit; the status alone cannot say so.
+        response = ar.TransportResponse(
+            status=403,
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798231435"},
+            body=b'{"message":"API rate limit exceeded"}',
+        )
+        with self.assertRaises(ar.IndexDiscoveryError) as caught:
+            ar.resolve_index(_StubTransport(response))
+        message = str(caught.exception)
+        self.assertIn("index request failed with HTTP 403", message)
+        self.assertIn("x-ratelimit-remaining=0", message)
+        self.assertIn("x-ratelimit-reset=1798231435", message)
+
+    def test_throttled_index_error_without_headers_stays_bare(self):
+        response = ar.TransportResponse(status=403, headers={}, body=b"")
+        with self.assertRaises(ar.IndexDiscoveryError) as caught:
+            ar.resolve_index(_StubTransport(response))
+        self.assertEqual(
+            "index request failed with HTTP 403", str(caught.exception)
+        )
+
+    def test_other_index_errors_ignore_the_rate_limit_headers(self):
+        response = ar.TransportResponse(
+            status=500, headers={"x-ratelimit-remaining": "4999"}, body=b""
+        )
+        with self.assertRaises(ar.IndexDiscoveryError) as caught:
+            ar.resolve_index(_StubTransport(response))
+        self.assertEqual(
+            "index request failed with HTTP 500", str(caught.exception)
+        )
 
     def test_missing_index_is_none_not_a_bootstrap(self):
         self.assertIsNone(ar.resolve_index(self.fake))
