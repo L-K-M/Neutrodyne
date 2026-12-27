@@ -35,6 +35,7 @@ data class SequencedSyncRecord(
     val address: SyncAddress,
     val state: RecordState,
     val seq: Long,
+    val by: String? = null,
 )
 
 data class SyncPage(
@@ -62,6 +63,13 @@ class InMemorySyncServer(
     override fun push(
         address: SyncAddress,
         state: RecordState,
+    ) = push(address, state, by = null)
+
+    /** The transport supplies the writer id that a real server reads from the device token. */
+    fun push(
+        address: SyncAddress,
+        state: RecordState,
+        by: String?,
     ) {
         require(address.coll == state.coll && state.mergedInto == null)
         ProtocolValidation.state(state)
@@ -71,7 +79,7 @@ class InMemorySyncServer(
         }
         val target = resolve(address)
         val before = records[target]?.state
-        merge(target, state)
+        merge(target, state, by)
         lifecycle(target, before)
         dedupe()
     }
@@ -123,17 +131,19 @@ class InMemorySyncServer(
     private fun merge(
         address: SyncAddress,
         incoming: RecordState,
+        by: String? = null,
     ) {
         val before = records[address]?.state
         val after = RecordMerger.merge(before, incoming).record
-        if (after != before) store(address, after)
+        if (after != before) store(address, after, by)
     }
 
     private fun store(
         address: SyncAddress,
         state: RecordState,
+        by: String? = null,
     ) {
-        records[address] = SequencedSyncRecord(address, state, ++seq)
+        records[address] = SequencedSyncRecord(address, state, ++seq, by)
     }
 
     private fun resolve(address: SyncAddress): SyncAddress = terminalSyncAddress(address) { records[it]?.state }

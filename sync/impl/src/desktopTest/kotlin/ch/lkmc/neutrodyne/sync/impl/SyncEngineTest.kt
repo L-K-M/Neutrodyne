@@ -926,13 +926,25 @@ class SyncEngineTest {
         }
 
     @Test
-    fun aPulledSessionRunsTheAdoptionEvaluation() =
+    fun aPulledSessionOffersTheRemoteEpisodePositionAndWriter() =
         runTest {
-            val server = InMemorySyncServer { NOW }
-            var evaluations = 0
-            val a = device("a", server, onSessionApplied = { evaluations++ })
+            // Match the wall time used by SQLite's session capture triggers for offer eligibility.
+            val now = System.currentTimeMillis()
+            val server = InMemorySyncServer { now }
+            lateinit var adopter: SessionAdopter
+            val a = device("a", server, onSessionApplied = { adopter.evaluate() })
             val b = device("b", server)
             try {
+                adopter =
+                    SessionAdopter(
+                        db = a.db,
+                        playback = NoPlaybackSync,
+                        names = DeviceNames { if (it == syncId("d0b")) "Phone" else null },
+                        clock = TestClock(now),
+                        secrets = a.secrets,
+                        sharePasswords = { false },
+                        scope = backgroundScope,
+                    )
                 b.addPodcast(syncId("0b"), "https://b.example/feed", "B")
                 b.round()
                 a.round()
@@ -943,7 +955,8 @@ class SyncEngineTest {
                         .podcastDao()
                         .bySyncId(syncId("0b"))!!
                         .id
-                val bEpisode = b.addEpisode(bPodcast, "g:one")
+                val bEpisode = b.addEpisode(bPodcast, "g:one", enclosureUrl = "https://cdn.example.com/one.mp3")
+                b.setPosition(bEpisode, 42_000L)
                 b.db.withWriteTransaction {
                     b.db.playSessionDao().ensureNow(NOW)
                     b.db
@@ -965,9 +978,16 @@ class SyncEngineTest {
                 b.round()
 
                 a.round()
-                assertTrue(evaluations > 0, "a pulled session record runs the adopter after commit")
-                val raw = SyncClockStore(a.db).get("session", "current")
-                kotlin.test.assertNotNull(raw, "the pulled session is retained in sync_clock")
+                adopter.drainOffers()
+                val raw = assertNotNull(SyncClockStore(a.db).get("session", "current"))
+                assertEquals(syncId("d0b"), raw.by)
+                val podcast = assertNotNull(a.db.podcastDao().bySyncId(syncId("0b")))
+                val episode = assertNotNull(a.db.episodeDao().byIdentityKey(podcast.id, "g:one"))
+                assertEquals(episode.id, a.db.playSessionDao().get()?.currentEpisodeId)
+                val offer = assertNotNull(adopter.offer.value)
+                assertEquals(episode.id, offer.episodeId)
+                assertEquals(42_000L, offer.positionMs)
+                assertEquals("Phone", offer.deviceName)
             } finally {
                 a.close()
                 b.close()
@@ -1170,12 +1190,21 @@ class SyncEngineTest {
         onSessionApplied: suspend () -> Unit = {},
     ): Device {
         val db = TestDb.inMemory()
+        val deviceId = syncId("d0$name")
         db.withWriteTransaction {
             db
                 .syncStateDao()
-                .upsert(SyncStateEntity(enabled = true, nodeId = name.padStart(16, '0'), hlc = 1L shl 16))
+                .upsert(
+                    SyncStateEntity(
+                        enabled = true,
+                        nodeId = name.padStart(16, '0'),
+                        deviceId = deviceId,
+                        linkedAt = NOW,
+                        hlc = 1L shl 16,
+                    ),
+                )
         }
-        return Device(db, InMemorySyncClient(server), playback = playback, onSessionApplied = onSessionApplied)
+        return Device(db, InMemorySyncClient(server, deviceId), playback = playback, onSessionApplied = onSessionApplied)
     }
 
     private fun syncId(name: String): String = "00000000-0000-4000-8000-${name.padStart(12, '0')}"
@@ -1184,6 +1213,7 @@ class SyncEngineTest {
 /** The MS0 in-memory server behind the [SyncClient] surface, for engine tests. */
 internal class InMemorySyncClient(
     private val server: InMemorySyncServer,
+    private val deviceId: String? = null,
 ) : SyncClient {
     override suspend fun discover(baseUrl: String): DiscoveryDocument = unsupported()
 
@@ -1244,7 +1274,7 @@ internal class InMemorySyncClient(
             changes.map { change ->
                 when (val validated = ProtocolValidation.change(change)) {
                     is ValidatedChange.Write -> {
-                        server.push(SyncAddress(validated.state.coll, validated.id), validated.state)
+                        server.push(SyncAddress(validated.state.coll, validated.id), validated.state, deviceId)
                         ChangeResultDto(0, "applied")
                     }
 
@@ -1257,7 +1287,7 @@ internal class InMemorySyncClient(
         val page = server.page(since, ProtocolLimits.MAX_RECORDS)
         return SyncResponse(
             results = results.mapIndexed { index, result -> result.copy(i = index) },
-            records = page.records.map { it.state.toDto(it.address.id, it.seq, null) },
+            records = page.records.map { it.state.toDto(it.address.id, it.seq, it.by) },
             cursor = page.cursor,
             hasMore = page.hasMore,
             serverTime = "",
@@ -1270,7 +1300,7 @@ internal class InMemorySyncClient(
     ): ChangesPage {
         val page = server.page(since, limit)
         return ChangesPage(
-            records = page.records.map { it.state.toDto(it.address.id, it.seq, null) },
+            records = page.records.map { it.state.toDto(it.address.id, it.seq, it.by) },
             cursor = page.cursor,
             hasMore = page.hasMore,
             serverTime = "",
