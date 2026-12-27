@@ -983,7 +983,13 @@ class SyncEngineTest {
                 assertEquals(syncId("d0b"), raw.by)
                 val podcast = assertNotNull(a.db.podcastDao().bySyncId(syncId("0b")))
                 val episode = assertNotNull(a.db.episodeDao().byIdentityKey(podcast.id, "g:one"))
-                assertEquals(episode.id, a.db.playSessionDao().get()?.currentEpisodeId)
+                assertEquals(
+                    episode.id,
+                    a.db
+                        .playSessionDao()
+                        .get()
+                        ?.currentEpisodeId,
+                )
                 val offer = assertNotNull(adopter.offer.value)
                 assertEquals(episode.id, offer.episodeId)
                 assertEquals(42_000L, offer.positionMs)
@@ -1204,7 +1210,12 @@ class SyncEngineTest {
                     ),
                 )
         }
-        return Device(db, InMemorySyncClient(server, deviceId), playback = playback, onSessionApplied = onSessionApplied)
+        return Device(
+            db,
+            InMemorySyncClient(server, deviceId),
+            playback = playback,
+            onSessionApplied = onSessionApplied,
+        )
     }
 
     private fun syncId(name: String): String = "00000000-0000-4000-8000-${name.padStart(12, '0')}"
