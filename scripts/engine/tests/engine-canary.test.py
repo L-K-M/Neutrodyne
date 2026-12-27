@@ -553,6 +553,22 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn('approval_release.py resolve', self.workflow)
         self.assertIn('edsig.verify_detached', self.workflow)
 
+    def test_gate_ensures_the_report_label_exists(self):
+        # A missing engine-canary label made every `gh issue create
+        # --label engine-canary` fail with "could not add label" and file
+        # nothing, so the 2026-11-11 bootstrap gate failure stayed silent.
+        step = self.step_block('gate', 'Ensure the engine-canary issue label exists')
+        self.assertIn('gh label create engine-canary', step)
+        self.assertIn('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}', step)
+
+    def test_gate_uploads_the_live_canary_result(self):
+        # The live leg's sanitized result must survive the run; without the
+        # artifact the gate log showed nothing about why the leg failed.
+        step = self.step_block('gate', 'Upload the live canary result')
+        self.assertIn('actions/upload-artifact@', step)
+        self.assertIn('youtube-engine-canary.json', step)
+        self.assertEqual('always()', self.step_condition('gate', 'Upload the live canary result'))
+
     def test_deploy_uses_the_immutable_publisher(self):
         self.assertIn('approval_release.py publish', self.workflow)
         self.assertIn('--snapshot-dir approved', self.workflow)

@@ -184,11 +184,33 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: basic
+      # The label is part of the 09 inventory, but a repo where it is missing
+      # made every `gh issue create --label engine-canary` below fail with
+      # "could not add label" and file nothing (the 2026-11-11 bootstrap gate
+      # failure stayed silent for weeks). Create it when absent; an existing
+      # label makes the create exit nonzero, which is fine.
+      - name: Ensure the engine-canary issue label exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create engine-canary --repo "$GITHUB_REPOSITORY" \
+            --description "Engine canary gate, drift and key-change reports" \
+            --color D93F0B || echo "engine-canary label already present or not creatable"
       - name: Stage and gate the candidate
         id: candidate
         env:
           CANDIDATE: ${{ needs.detect.outputs.candidate }}
         run: scripts/engine/canary.sh --tag "$CANDIDATE" --out "$GITHUB_OUTPUT"
+      # The live canary's sanitized result (also printed to the log by
+      # youtube-engine-canary.py); without this the gate log showed nothing
+      # about why the live leg failed. Absent when the Gradle leg failed first.
+      - name: Upload the live canary result
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-live-canary
+          path: youtube-engine-canary.json
+          if-no-files-found: warn
       # The staged metadata, not the checkout's, is what approve may sign:
       # approve works on a clean checkout where bundled.json is the old floor.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

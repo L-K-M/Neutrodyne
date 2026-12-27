@@ -5,6 +5,7 @@ and debug-hook child faults. No test reaches live YouTube."""
 import ast
 import contextlib
 import hashlib
+import io
 import json
 import tempfile
 import threading
@@ -501,6 +502,36 @@ class MainLegTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(1, result['legs']['embedded']['chunkBytes'])
         self.assertEqual(2, result['legs']['stdio']['chunkBytes'])
+
+    def test_main_prints_the_sanitized_result_to_stdout(self):
+        # The gate log must show the failing stage and code without downloading
+        # the artifact; the printed document is the same bounded one report()
+        # writes, so it can never carry a signed URL or extractor text.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / 'yt-dlp'
+            bundle.write_bytes(b'offline fixture')
+            (root / 'bundled.json').write_text(json.dumps(
+                {'sha256': hashlib.sha256(bundle.read_bytes()).hexdigest(), 'version': 'v'}))
+            stdout = io.StringIO()
+            with contextlib.chdir(root), \
+                    mock.patch.object(canary, 'BUNDLE', bundle), \
+                    mock.patch.object(canary, 'run_embedded',
+                                      return_value={'ok': False,
+                                                    'error': canary.GENERIC_ERROR,
+                                                    'stage': 'lookup-mkbhd',
+                                                    'code': 'UNEXPECTED'}), \
+                    mock.patch.object(canary, 'run_stdio_leg',
+                                      return_value={'ok': True, 'channels': [],
+                                                    'chunkBytes': 1}), \
+                    contextlib.redirect_stdout(stdout):
+                self.assertEqual(1, canary.main())
+            printed = stdout.getvalue()
+            artifact = (root / 'youtube-engine-canary.json').read_text()
+        self.assertEqual(json.loads(artifact), json.loads(printed))
+        self.assertIn('"stage": "lookup-mkbhd"', printed)
+        self.assertIn('"code": "UNEXPECTED"', printed)
+        self.assertNotIn('http', printed)
 
 
 class CanaryTests(unittest.TestCase):

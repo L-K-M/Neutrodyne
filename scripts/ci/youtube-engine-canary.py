@@ -491,6 +491,10 @@ def main():
     stdio = run_stdio_leg(fetch_chunk, metadata)
     result = combine(embedded, stdio)
     Path('youtube-engine-canary.json').write_text(json.dumps(result, indent=2) + '\n')
+    # The same sanitized document on stdout, so a gate log shows the failing
+    # stage and code without downloading the artifact. report() bounds every
+    # field, so this carries no signed URL or extractor text.
+    print(json.dumps(result, sort_keys=True))
     return 0 if result['ok'] else 1
 
 
