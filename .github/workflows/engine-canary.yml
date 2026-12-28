@@ -134,6 +134,7 @@ jobs:
       - name: Decide whether anything changed
         id: decide
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REVOKE: ${{ inputs.revoke }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
           PRESENT: ${{ steps.current.outputs.present }}
@@ -143,6 +144,7 @@ jobs:
           python3 - "$GITHUB_OUTPUT" <<'EOF'
           import json, os, sys
           out = sys.argv[1]
+          event = os.environ['EVENT_NAME']
           present = os.environ['PRESENT'] == 'true'
           bootstrap = os.environ['BOOTSTRAP'] == 'true'
           candidate = os.environ['CANDIDATE_TAG']
@@ -153,8 +155,14 @@ jobs:
               state = json.load(open('current/state.json'))
               sequence = state['sequence']
               changed = candidate != state['version'] or bool(revoke)
-          elif not bootstrap:
+          elif event == 'workflow_dispatch' and not bootstrap:
               sys.exit('no approved manifest: dispatch with bootstrap=true for the first run')
+          elif not present and not bootstrap:
+              # An uninitialized repository has nothing to approve or refresh.
+              # Scheduled runs stay green until a maintainer bootstraps it;
+              # they must not invent a manifest or enter the approval jobs.
+              changed = False
+              print('no approved manifest; scheduled run skipped until bootstrap')
           with open(out, 'a') as fh:
               fh.write(f"changed={'true' if changed else 'false'}\nsequence={sequence}\n")
           print(f"changed={changed} sequence={sequence}")
@@ -287,6 +295,7 @@ jobs:
     # never reaches the engine-approval environment.
     if: >-
       always() && needs.detect.result == 'success' &&
+      (needs.detect.outputs.present == 'true' || needs.detect.outputs.changed == 'true') &&
       ((needs.detect.outputs.changed == 'true' && needs.gate.result == 'success') ||
       (needs.detect.outputs.changed == 'false' && needs.gate.result == 'skipped')) &&
       github.ref == 'refs/heads/main'

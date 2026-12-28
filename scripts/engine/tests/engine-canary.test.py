@@ -14,11 +14,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -484,7 +486,7 @@ class WorkflowShapeTests(unittest.TestCase):
         assert start is not None, name
         end = len(lines)
         for i in range(start + 1, len(lines)):
-            if lines[i].startswith('  ') and not lines[i].startswith('   ') and lines[i].strip():
+            if re.match(r'^  \S', lines[i]):
                 end = i
                 break
         return '\n'.join(lines[start:end])
@@ -552,6 +554,15 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_detect_resolves_the_existing_index(self):
         self.assertIn('approval_release.py resolve', self.workflow)
         self.assertIn('edsig.verify_detached', self.workflow)
+
+    def test_missing_manifest_is_only_an_error_for_a_manual_run(self):
+        step = self.step_block('detect', 'Decide whether anything changed')
+        self.assertIn('EVENT_NAME: ${{ github.event_name }}', step)
+        self.assertIn("event == 'workflow_dispatch'", step)
+
+    def test_approve_requires_a_verified_current_or_bootstrap_manifest(self):
+        condition = self.job_condition('approve')
+        self.assertIn("needs.detect.outputs.present == 'true' || needs.detect.outputs.changed == 'true'", condition)
 
     def test_gate_ensures_the_report_label_exists(self):
         # A missing engine-canary label made every `gh issue create
@@ -693,6 +704,76 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_keepalive_reenables_the_canary(self):
         keepalive = (ROOT / '.github/workflows/keepalive.yml').read_text()
         self.assertIn('engine-canary.yml', keepalive)
+
+
+class DetectDecisionTests(unittest.TestCase):
+    """Run the detect step's decision code against fixture manifest state."""
+
+    @classmethod
+    def setUpClass(cls):
+        WorkflowShapeTests.setUpClass()
+        step = WorkflowShapeTests.step_block('detect', 'Decide whether anything changed')
+        body = textwrap.dedent(step).split("<<'EOF'\n", 1)[1]
+        source = textwrap.dedent(body).split('\nEOF', 1)[0]
+        cls.source = source
+
+    def decide(self, *, event='schedule', present=False, bootstrap=False,
+               candidate='2026.12.12', version='2026.12.12', sequence=7,
+               revoke=''):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if present:
+                (root / 'current').mkdir()
+                (root / 'current/state.json').write_text(json.dumps({
+                    'version': version, 'sequence': sequence, 'revoked': [],
+                }))
+            output = root / 'output'
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(('GITHUB_', 'GH_', 'CI'))}
+            env.update(
+                EVENT_NAME=event,
+                PRESENT=str(present).lower(),
+                BOOTSTRAP=str(bootstrap).lower(),
+                CANDIDATE_TAG=candidate,
+                REVOKE=revoke,
+            )
+            result = subprocess.run(
+                [sys.executable, '-c', self.source, str(output)],
+                cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            values = dict(line.split('=', 1) for line in output.read_text().splitlines()) \
+                if output.exists() else {}
+            return result, values
+
+    def test_schedule_without_a_manifest_is_a_clean_noop(self):
+        result, values = self.decide()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'changed': 'false', 'sequence': '0'}, values)
+
+    def test_manual_run_without_a_manifest_still_requires_bootstrap(self):
+        result, values = self.decide(event='workflow_dispatch')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('dispatch with bootstrap=true', result.stderr)
+        self.assertEqual({}, values)
+
+    def test_manual_bootstrap_stages_the_candidate(self):
+        result, values = self.decide(event='workflow_dispatch', bootstrap=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'changed': 'true', 'sequence': '0'}, values)
+
+    def test_unchanged_candidate_reuses_the_current_sequence(self):
+        result, values = self.decide(present=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'changed': 'false', 'sequence': '7'}, values)
+
+    def test_changed_candidate_advances_the_current_sequence(self):
+        result, values = self.decide(present=True, candidate='2026.12.13')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'changed': 'true', 'sequence': '7'}, values)
+
+    def test_revocation_changes_an_otherwise_unchanged_candidate(self):
+        result, values = self.decide(present=True, revoke='2026.11.01')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({'changed': 'true', 'sequence': '7'}, values)
 
 
 if __name__ == '__main__':
