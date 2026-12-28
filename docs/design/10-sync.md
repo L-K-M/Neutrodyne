@@ -1075,6 +1075,12 @@ sequenceDiagram
 
 `SyncEngine.round(reason)` returns a `SyncReport {pushed, applied, stale, rejected, pulled, held, durationMs}`; a round stops early at the platform deadline (Android 8 min soft deadline in periodic work; the desktop has none) and leaves the rest to the next round. A round with an empty outbox and no reason to pull is a no-op without network traffic.
 
+**Implementation note (2026-12-29, complete pulls).** The limit of 50 is
+for pushes only. It also ended the pull after 51 pages, and the round
+still reported success, so a device that was sent 100,000 records had
+half of them until a later round. A pull now ends at the server's last
+page, and fails if the cursor stops advancing.
+
 ### Scheduling on Android
 
 | Trigger | Mechanism (work names as in [PLAN 5.2](../PLAN.md#52-runtime-flows)) |

@@ -84,6 +84,9 @@ private fun withoutScheme(url: String): String =
 /** The maximum number of push rounds in one `round()` (10 Sync round). */
 private const val MAX_ROUNDS = 50
 
+/** Ends a pull whose server never reports a last page. No library comes near it. */
+private const val MAX_PULL_PAGES = 10_000
+
 private const val TAG = "SyncEngine"
 
 /** The collections whose record id embeds a key taken from a feed. */
@@ -409,13 +412,14 @@ class SyncEngine(
             observeServerTime(snapshot.state, response.serverTime, sentAt, receivedAt)
             var cursor = response.cursor
             var hasMore = response.hasMore
-            var guard = 0
-            while (hasMore && guard < MAX_ROUNDS) {
-                guard++
+            var pages = 0
+            while (hasMore) {
+                check(pages++ < MAX_PULL_PAGES) { "The pull exceeded its page limit" }
                 val pageSentAt = clock.now()
                 observation.phase(SyncRoundPhase.REQUESTING)
                 val next = markingRevocation(snapshot.state) { transport.changes(cursor, ProtocolLimits.MAX_RECORDS) }
                 val pageReceivedAt = clock.now()
+                check(!next.hasMore || next.cursor != cursor) { "The pull's cursor did not advance" }
                 observation.phase(SyncRoundPhase.APPLYING)
                 verifyRound(snapshot)
                 applied += next.records.size
