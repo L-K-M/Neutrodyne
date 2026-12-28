@@ -102,6 +102,7 @@ class FirstLinkMergerTest {
     private val october = 1_790_000_000_000L
     private val remote = NodeId("0000000000000002")
     private val localNode = NodeId("0000000000000001")
+    private val retryNode = NodeId("0000000000000003")
     private val podcastSyncId = "00000000-0000-4000-8000-00000000000a"
     private val localOnlySyncId = "00000000-0000-4000-8000-00000000000b"
     private val device = "device-1"
@@ -706,6 +707,159 @@ class FirstLinkMergerTest {
                     "bootstrap writes keep their row timestamps",
                 )
                 assertEquals(0, db.syncOutboxDao().count(), "successful uploads acknowledge the queued writes")
+            } finally {
+                db.close()
+            }
+        }
+
+    /**
+     * An app closed during its first link leaves seeds the server never saw, stamped with that
+     * link's node. Linking the same account again keeps `sync_clock` under a new node, so the
+     * retry has to seed them again or the library never reaches the server.
+     */
+    @Test
+    fun aRetriedLinkUploadsTheLibraryTheInterruptedOneOnlySeeded() =
+        runTest {
+            val db = TestDb.inMemory()
+            val library = FakeLibraryMerger()
+            try {
+                link(db, deviceId = device)
+                val episodeId = insertLibrary(db)
+                interruptBeforeUpload(db, emptyList(), library)
+                // Capture is off until the retry, so this play exists only in its row.
+                db.withWriteTransaction { db.episodeStateDao().markPlayed(listOf(episodeId), october) }
+                relink(db)
+
+                val client = CountingClient(emptyList())
+                val result = mergerOf(db, client, library).merge(FirstLinkChoice.MERGE)
+
+                assertTrue(result is FirstLinkResult.Completed, "$result")
+                val sent = client.pushed.associateBy { it.coll }
+                assertEquals(setOf("podcast", "group", "member", "episode"), sent.keys)
+                val podcast = sent.getValue("podcast").fields
+                assertEquals(JsonPrimitive("https://example.com/feed"), podcast.getValue("feedUrl").v)
+                assertEquals(JsonPrimitive(true), podcast.getValue("subscribed").v)
+                assertEquals(JsonPrimitive("Example"), podcast.getValue("title").v)
+                assertEquals(
+                    JsonPrimitive("News"),
+                    sent
+                        .getValue("group")
+                        .fields
+                        .getValue("name")
+                        .v,
+                )
+                assertEquals(
+                    JsonPrimitive(true),
+                    sent
+                        .getValue("member")
+                        .fields
+                        .getValue("in")
+                        .v,
+                )
+                assertEquals(
+                    JsonPrimitive(october),
+                    sent
+                        .getValue("episode")
+                        .fields
+                        .getValue("playedAt")
+                        .v,
+                )
+                assertEquals(
+                    setOf(retryNode),
+                    client.pushed.flatMap { it.fields.values }.mapNotNullTo(HashSet()) { field ->
+                        field.c?.let { Hlc.parse(it).nodeId }
+                    },
+                )
+                assertEquals(0, db.syncOutboxDao().count())
+            } finally {
+                db.close()
+            }
+        }
+
+    /** The same interruption after the server's records merged: a local win is still unsent. */
+    @Test
+    fun aRetriedLinkUploadsTheLocalWinsTheInterruptedOneDecided() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db, deviceId = device)
+                val episodeId = insertLibrary(db)
+                val played = october + 100_000L
+                db.withWriteTransaction { db.episodeStateDao().markPlayed(listOf(episodeId), played) }
+                val server = listOf(podcastRecord(), episodeRecord())
+                interruptDuringCapture(db, server)
+                relink(db)
+
+                val client = CountingClient(server)
+                val result = mergerOf(db, client, FakeLibraryMerger()).merge(FirstLinkChoice.MERGE)
+
+                assertTrue(result is FirstLinkResult.Completed, "$result")
+                val episode = client.pushed.single { it.coll == "episode" }.fields
+                assertEquals(JsonPrimitive(played), episode.getValue("playedAt").v)
+                assertEquals(setOf("group", "member"), client.pushed.map { it.coll }.toSet() - "episode" - "podcast")
+                assertEquals(0, db.syncOutboxDao().count())
+            } finally {
+                db.close()
+            }
+        }
+
+    /** One edited field must not keep the rest of its record from the server. */
+    @Test
+    fun aPendingEditDoesNotHoldBackTheRestOfItsRecord() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db, deviceId = device)
+                insertLibrary(db)
+                interruptDuringCapture(db, emptyList())
+                // The interrupted link already enabled capture: this edit queues its own field.
+                db.withWriteTransaction {
+                    db.podcastDao().setCustomTitle(checkNotNull(db.podcastDao().bySyncId(podcastSyncId)).id, "Mine")
+                }
+                assertEquals(listOf("customTitle"), db.syncOutboxDao().rows().map { it.field })
+                relink(db)
+
+                val client = CountingClient(emptyList())
+                val result = mergerOf(db, client, FakeLibraryMerger()).merge(FirstLinkChoice.MERGE)
+
+                assertTrue(result is FirstLinkResult.Completed, "$result")
+                val sent = client.pushed.filter { it.coll == "podcast" }.flatMapTo(HashSet()) { it.fields.keys }
+                assertEquals(setOf("feedUrl", "subscribed", "title", "customTitle"), sent)
+            } finally {
+                db.close()
+            }
+        }
+
+    /**
+     * A row's `updatedAt` also moves when a remote change is applied, so it can be newer than the
+     * value it holds. A relink that seeded confirmed fields again would send that old value over
+     * another device's change.
+     */
+    @Test
+    fun aRelinkDoesNotSeedFieldsTheServerConfirmed() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db, deviceId = device)
+                val episodeId = insertLibrary(db)
+                val first = listOf(podcastRecord(), favouriteRecord(favourite = false, at = october))
+                val linked = mergerOf(db, CountingClient(first), FakeLibraryMerger()).merge(FirstLinkChoice.MERGE)
+                assertTrue(linked is FirstLinkResult.Completed, "$linked")
+                db.withWriteTransaction {
+                    db.syncStateDao().withApplying {
+                        val state = checkNotNull(db.episodeStateDao().byEpisode(episodeId))
+                        db.episodeStateDao().upsert(state.copy(updatedAt = october + 200_000L))
+                    }
+                }
+                relink(db)
+
+                val changedElsewhere =
+                    listOf(podcastRecord(), favouriteRecord(favourite = true, at = october + 100_000L))
+                val client = CountingClient(changedElsewhere)
+                val result = mergerOf(db, client, FakeLibraryMerger()).merge(FirstLinkChoice.MERGE)
+
+                assertTrue(result is FirstLinkResult.Completed, "$result")
+                assertEquals(emptyList(), client.pushed)
             } finally {
                 db.close()
             }
@@ -3349,6 +3503,89 @@ class FirstLinkMergerTest {
             paths.cacheDir.toPath(),
         )
 
+    /** One podcast in one group with an unplayed episode; returns the episode's row ID. */
+    private suspend fun insertLibrary(db: ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase): Long =
+        db.withWriteTransaction {
+            val podcastId =
+                db.podcastDao().insertPodcast(
+                    podcastEntity(
+                        syncId = podcastSyncId,
+                        feedUrl = "https://example.com/feed",
+                        feedKey = "https://example.com/feed",
+                        title = "Example",
+                    ),
+                )
+            val group =
+                db.groupDao().insert(
+                    ch.lkmc.neutrodyne.core.testing.database
+                        .groupEntity(name = "News", orderKey = "k1"),
+                )
+            db.groupDao().insertMember(
+                ch.lkmc.neutrodyne.core.database.PodcastGroupMemberEntity(
+                    groupId = group,
+                    podcastId = podcastId,
+                    orderKey = "m1",
+                    addedAt = june,
+                ),
+            )
+            val episodeId =
+                db
+                    .ingestDao()
+                    .insertEpisodes(
+                        listOf(episodeEntity(podcastId = podcastId, identityKey = "g:one") { copy(guid = "one") }),
+                    ).single()
+            db.episodeStateDao().ensure(EpisodeStateEntity(episodeId = episodeId, updatedAt = june))
+            episodeId
+        }
+
+    /** A first link that stops after its seeds are stored, before anything is captured or sent. */
+    private suspend fun interruptBeforeUpload(
+        db: ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase,
+        server: List<RecordDto>,
+        library: FakeLibraryMerger,
+    ) {
+        val success = library.result
+        library.result =
+            ch.lkmc.neutrodyne.core.common.Outcome
+                .Failure(ch.lkmc.neutrodyne.core.domain.BackupError.Storage)
+        val client = CountingClient(server)
+        assertTrue(mergerOf(db, client, library).merge(FirstLinkChoice.MERGE) is FirstLinkResult.Failed)
+        assertEquals(emptyList(), client.pushed)
+        library.result = success
+    }
+
+    /** A first link that stops once the received records merged and capture is on. */
+    private suspend fun interruptDuringCapture(
+        db: ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase,
+        server: List<RecordDto>,
+    ) {
+        val client = CountingClient(server)
+        val result =
+            mergerOf(db, client, FakeLibraryMerger()).merge(FirstLinkChoice.MERGE) { phase, _, total ->
+                // Only the capture pass reports a total while preparing.
+                check(phase != ch.lkmc.neutrodyne.sync.api.LinkPhase.PREPARING || total == 0) { "app closed" }
+            }
+        assertEquals(FirstLinkResult.Failed("app closed"), result)
+        assertEquals(emptyList(), client.pushed)
+        assertEquals(true, db.syncStateDao().get()?.enabled)
+    }
+
+    /** What `SyncControllerImpl.authorised` stores for the same account: a new identity, kept clocks. */
+    private suspend fun relink(db: ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase) {
+        db.withWriteTransaction {
+            val state = checkNotNull(db.syncStateDao().get())
+            db.syncStateDao().upsert(
+                state.copy(
+                    enabled = false,
+                    deviceId = "device-2",
+                    nodeId = retryNode.value,
+                    cursor = null,
+                    linkedAt = null,
+                ),
+            )
+        }
+    }
+
     private suspend fun link(
         db: ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase,
         enabled: Boolean = false,
@@ -3750,6 +3987,20 @@ class FirstLinkMergerTest {
                 ),
             match = MatchHints(guid = "one", title = "One"),
             matchClocks = mapOf("guid" to clock(october).toString()),
+        )
+
+    /** The server's `g:one` with every state field a local seed can carry. */
+    private fun favouriteRecord(
+        favourite: Boolean,
+        at: Long,
+    ): RecordDto =
+        episodeRecord().copy(
+            fields =
+                mapOf(
+                    "played" to FieldValue(JsonPrimitive(false), clock(october)),
+                    "playedAt" to FieldValue(JsonNull, clock(october)),
+                    "fav" to FieldValue(JsonPrimitive(favourite), clock(at)),
+                ),
         )
 
     /** The server's `g:one` with October clocks on a lower play count and an older last play. */

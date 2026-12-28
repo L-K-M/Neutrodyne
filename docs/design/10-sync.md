@@ -1573,6 +1573,17 @@ field by value as well, so the higher count lands although its clock is
 not newer. The capture used to require this device's clock, so the
 server kept its lower count while the device's row kept the higher one.
 
+**Implementation note (2026-12-28, seeds of an interrupted link).** A link
+that stops before its upload leaves its seeds in `sync_clock`, and the
+next link gets a new node ID. The seed used to skip every record that
+already existed, so the old seeds kept the old node, the capture pass did
+not take them for this device's, and the library was never sent although
+the link completed. The seed now leaves only what is known to be safe:
+fields the server has confirmed keep their accepted clocks, and fields
+with a pending outbox row wait for that row. Every other field is seeded
+anew from its row under the current node. Capture likewise skips the
+fields with a pending row instead of the whole record that has one.
+
 ### Use the server's library on this device
 
 05's **Replace** with the server's records as the backup: local podcasts the server lacks are unsubscribed (D24), local-only groups deleted, state replaced, Up next and session replaced, settings replaced. The dialog first offers "Save a backup first" (05's backup flow). The setup screen implements this at the current UI boundary: the backup is prepared and saved through `BackupRepository` and `PlatformActions.saver` (with 05's R1.9 warning when the prepared artifact carries private links or passwords) and the flow stops there; only the explicit Replace then calls `chooseFirstLink(USE_SERVER)`. A cancelled or failed backup leaves the choice unconfirmed. All local writes run with `applying = 1`; each applied record seeds its exact received raw fields, clocks and session `by` in `sync_clock` with the projection transaction. `hlc` is raised past every clock seen, then `enabled = 1` and `linkedAt` with the pulled cursor. Nothing is pushed except later local changes, which therefore order after the adopted state.
