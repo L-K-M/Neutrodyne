@@ -49,6 +49,8 @@ class GmdDeviceBudgetTest(unittest.TestCase):
         self.assertIn("ciGroupDebugAndroidTest", arguments)
         self.assertIn("ciGroupAndroidDeviceTest", arguments)
         self.assertIn("-Pneutrodyne.testScope=ci", arguments)
+        renderers = [arg for arg in arguments if arg.startswith(f"-P{GPU_PROPERTY}=")]
+        self.assertEqual(renderers, [f"-P{GPU_PROPERTY}=lavapipe"], "Do not restore the crashing legacy renderer")
 
     def _run_script(self, script):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(prefix="android-") as crashes:

@@ -470,7 +470,9 @@ jobs:
         timeout-minutes: 45
         # Two software-rendered emulators exceed the hosted runner's memory and CPU budget:
         # API 36 goes offline and API 26 misses UI deadlines. Keep the group sequential.
-        run: ./gradlew --max-workers=1 ciGroupDebugAndroidTest ciGroupAndroidDeviceTest -Pandroid.experimental.testOptions.managedDevices.maxConcurrentDevices=1 -Pneutrodyne.testScope=ci -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+        # Lavapipe/ANGLE after the captured legacy-renderer crash (nightly 2026-10-08:
+        # swiftshader_indirect aborted surfaceflinger 4-12 times in 3 min).
+        run: ./gradlew --max-workers=1 ciGroupDebugAndroidTest ciGroupAndroidDeviceTest -Pandroid.experimental.testOptions.managedDevices.maxConcurrentDevices=1 -Pneutrodyne.testScope=ci -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
       - name: Require playback cases on both CI devices
         run: python3 scripts/ci/assert-playback-tests.py ci app/build/outputs/androidTest-results --device api26 --device api36 --apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
       # M7 evidence gate: the four share/deep-link journeys and the five shared
