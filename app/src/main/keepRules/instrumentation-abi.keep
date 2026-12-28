@@ -5,6 +5,10 @@
 # Other code remains eligible for shrinking and optimization.
 -keep class androidx.activity.ComponentActivity {
   public androidx.lifecycle.Lifecycle getLifecycle();
+  public androidx.activity.OnBackPressedDispatcher getOnBackPressedDispatcher();
+}
+-keep class androidx.activity.OnBackPressedDispatcher {
+  public void onBackPressed();
 }
 -keep class androidx.activity.compose.ComponentActivityKt {
   public static void setContent$default(androidx.activity.ComponentActivity, androidx.compose.runtime.CompositionContext, kotlin.jvm.functions.Function2, int, java.lang.Object);
@@ -2803,6 +2807,17 @@
   public ch.lkmc.neutrodyne.core.model.settings.SettingKey$Bool getENGINE_ENABLED();
   ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys INSTANCE;
 }
+-keep class ch.lkmc.neutrodyne.core.navigation.FeedBrowserKey {
+  ch.lkmc.neutrodyne.core.navigation.FeedBrowserKey INSTANCE;
+}
+-keep class ch.lkmc.neutrodyne.core.navigation.FeedsKey {
+  ch.lkmc.neutrodyne.core.navigation.FeedsKey INSTANCE;
+}
+-keep class ch.lkmc.neutrodyne.core.navigation.Route$Navigate {
+  public <init>(ch.lkmc.neutrodyne.core.navigation.TopLevelKey, java.util.List);
+}
+-keep interface ch.lkmc.neutrodyne.core.navigation.Route {
+}
 -keep interface ch.lkmc.neutrodyne.core.navigation.TopLevelKey {
 }
 -keep class ch.lkmc.neutrodyne.core.network.ConnectivityNetworkMonitorContributions$ToAppScope$ProvidesConnectivityNetworkMonitorMetroFactory$Companion {
@@ -5110,9 +5125,11 @@
   ch.lkmc.neutrodyne.youtube.api.YouTubeFeedUrls INSTANCE;
 }
 -keep interface ch.lkmc.neutrodyne.youtube.api.YouTubeHealth {
+  public kotlinx.coroutines.flow.StateFlow getState();
 }
 -keep class ch.lkmc.neutrodyne.youtube.api.YouTubeHealthState {
   public <init>(ch.lkmc.neutrodyne.youtube.api.BreakerState, java.lang.Long, java.lang.Long, java.lang.Long, int, java.lang.Long, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public int getFeedOutageLevel();
 }
 -keep interface ch.lkmc.neutrodyne.youtube.api.YouTubeStreamResolver {
   public void invalidateAll();
@@ -6445,6 +6462,7 @@
   public okio.ByteString readByteString();
   public long size();
   public void skip(long);
+  public okio.ByteString snapshot();
   public okio.Buffer write(byte[]);
   public okio.Buffer write(byte[], int, int);
   public okio.Buffer writeUtf8(java.lang.String);
@@ -6453,6 +6471,7 @@
   public okio.BufferedSink emitCompleteSegments();
   public void flush();
   public okio.Buffer getBuffer();
+  public okio.BufferedSink write(okio.ByteString, int, int);
   public okio.BufferedSink write(okio.Source, long);
   public long writeAll(okio.Source);
   public okio.BufferedSink writeUtf8(java.lang.String);

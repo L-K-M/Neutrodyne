@@ -113,6 +113,9 @@ class SubscribeJourneyTest {
     fun sharedTextWaitsForSubscribe() = journey(Entry.SHARE)
 
     private fun journey(entry: Entry) {
+        // This journey injects an isolated graph; stop production initializers before they
+        // race its in-memory database through the real app graph.
+        application.graph.appScope.cancel()
         val clock = TestClock()
         val db = TestDb.inMemory(application, driver = BundledSQLiteDriver(), clock = clock)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

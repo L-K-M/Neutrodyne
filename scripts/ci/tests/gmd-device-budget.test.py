@@ -5,6 +5,7 @@
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = ROOT / ".github/workflows/nightly.yml"
+CI_WORKFLOW = ROOT / ".github/workflows/ci.yml"
 DEVICE_PROPERTY = "android.experimental.testOptions.managedDevices.maxConcurrentDevices"
 DEVICE_ARGUMENT = f"-P{DEVICE_PROPERTY}=1"
 GPU_PROPERTY = "android.testoptions.manageddevices.emulator.gpu"
@@ -35,6 +37,19 @@ def _run_block(step_name):
 
 
 class GmdDeviceBudgetTest(unittest.TestCase):
+    def test_ci_group_bounds_active_devices(self):
+        source = CI_WORKFLOW.read_text().split("  instrumented:\n", 1)[1].split("  desktop-smoke:\n", 1)[0]
+        command = next(
+            line.strip().removeprefix("run: ")
+            for line in source.splitlines()
+            if line.strip().startswith("run: ./gradlew ")
+        )
+        arguments = shlex.split(command)
+        self._assert_device_budget(arguments)
+        self.assertIn("ciGroupDebugAndroidTest", arguments)
+        self.assertIn("ciGroupAndroidDeviceTest", arguments)
+        self.assertIn("-Pneutrodyne.testScope=ci", arguments)
+
     def _run_script(self, script):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(prefix="android-") as crashes:
             root = Path(directory)
