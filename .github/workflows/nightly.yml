@@ -2,8 +2,9 @@
 #
 # nightly.yml — 09's overnight jobs. M0a carries `instrumented-full` (debug
 # leg), `api37-16k`, `release-build-smoke` and the report-only `repro`; M1a
-# adds `mutation-full`; MD0 adds `desktop-matrix` (the four desktop targets'
-# unit tests, FFmpeg builds and licence checks); M6b adds `system-tests` and
+# adds `mutation-full`; MD0 adds `desktop-matrix` (Windows and Linux unit
+# tests, FFmpeg builds and licence checks on schedule, all four on manual
+# dispatch); M6b adds `system-tests` and
 # the out-of-process smoke legs. The other jobs land with their
 # milestones (`no-engine-build` M9a, `sync-convergence` MS0,
 # `server-image-smoke` MS1, `benchmark-dryrun` M10, `screenshots-full` M10,
@@ -884,28 +885,20 @@ jobs:
           path: ${{ runner.temp }}/bgstart
           if-no-files-found: error
 
-  # MD0's four-target desktop matrix (11 Platform matrix, D88): the same legs as
-  # ci.yml's dispatch-only `desktop-matrix`, on the overnight schedule. Each
-  # target's unit tests, its own FFmpeg build and its own licence check run on
-  # the host that serves it, because a shared library cannot be cross-built and
-  # jpackage cannot cross-package. The measured licence evidence is uploaded per
-  # target and feeds MD0 AC2's ledger in 11.
+  # MD0's desktop matrix (11 Platform matrix, D88): Windows and Linux legs run
+  # on the overnight schedule; manual full/desktop runs add macOS, matching
+  # ci.yml's dispatch-only matrix. Each target's unit tests, its own FFmpeg build
+  # and its own licence check run on the host that serves it, because a shared
+  # library cannot be cross-built and jpackage cannot cross-package. The measured
+  # licence evidence is uploaded per target and feeds MD0 AC2's ledger in 11.
   desktop-matrix:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: windows-x64
-            runs-on: windows-2025
-            # The MSVC FFmpeg compile is the slowest leg; the shared 90-minute
-            # ceiling once cut it off mid-build, so the leg gets its own.
-            timeout-minutes: 150
-          - target: macos-arm64
-            runs-on: macos-15
-          - target: linux-x64
-            runs-on: ubuntu-24.04
-          - target: linux-arm64
-            runs-on: ubuntu-24.04-arm
+        # Include-only matrices add entries after exclude, so select the final list.
+        # The MSVC FFmpeg compile is the slowest leg; the shared 90-minute ceiling
+        # once cut it off mid-build, so the Windows leg gets its own timeout.
+        include: ${{ github.event_name == 'schedule' && fromJSON('[{"target":"windows-x64","runs-on":"windows-2025","timeout-minutes":150},{"target":"linux-x64","runs-on":"ubuntu-24.04"},{"target":"linux-arm64","runs-on":"ubuntu-24.04-arm"}]') || fromJSON('[{"target":"windows-x64","runs-on":"windows-2025","timeout-minutes":150},{"target":"macos-arm64","runs-on":"macos-15"},{"target":"linux-x64","runs-on":"ubuntu-24.04"},{"target":"linux-arm64","runs-on":"ubuntu-24.04-arm"}]') }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: ${{ matrix.timeout-minutes || 90 }}
     permissions:

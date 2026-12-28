@@ -539,9 +539,9 @@ def run_text(step):
             return body
     return None
 
-# MD0 lands the four-target desktop matrix in ci.yml (dispatch-only) and
-# nightly.yml (the overnight schedule); release.yml's `desktop` packaging job is
-# M0b's and is asserted when it lands.
+# MD0 lands the desktop matrix in ci.yml (dispatch-only) and nightly.yml
+# (Windows/Linux on schedule, all four on manual dispatch); release.yml's
+# `desktop` packaging job is M0b's and is asserted when it lands.
 for wf, jobs in (('.github/workflows/ci.yml', ('desktop-matrix',)),
                  ('.github/workflows/nightly.yml', ('desktop-matrix',))):
     lines = open(root + '/' + wf).read().splitlines()
