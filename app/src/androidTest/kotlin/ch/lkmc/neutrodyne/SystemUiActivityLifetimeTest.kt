@@ -68,6 +68,9 @@ class SystemUiActivityLifetimeTest {
                         .isNotEmpty()
                 }
                 scenario.onActivity { destroyed.add(WeakReference(it)) }
+                // The debug initializer can finish after @Before and install its fatal VM
+                // policy. Re-assert the test policy immediately before each recreation.
+                StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX)
                 scenario.recreate()
             }
         }
