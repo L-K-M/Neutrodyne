@@ -45,6 +45,28 @@ class OpmlWriterGoldenTest {
         assertEquals(render(document, OpmlLayout.FLAT), render(reversed, OpmlLayout.FLAT))
     }
 
+    @Test
+    fun fullwidthAndSupplementaryTitlesSortByCodePointInBothLayouts() {
+        val document = library()
+        val sample = document.feeds.first()
+        // U+FF21 folds to U+FF41. Both precede U+1F399 even though its high surrogate sorts first.
+        val titles = listOf("News Ａ", "News ａ", "News 🎙", "News 🎚")
+        val feeds =
+            titles.reversed().mapIndexed { index, title ->
+                sample.copy(displayTitle = title, xmlUrl = "https://example.org/$index")
+            }
+        for (layout in OpmlLayout.entries) {
+            val xml = render(document.copy(feeds = feeds), layout)
+            val actual =
+                xml
+                    .lineSequence()
+                    .filter { "type=\"rss\"" in it }
+                    .map { it.substringAfter("text=\"").substringBefore('"') }
+                    .toList()
+            assertEquals(titles, actual, layout.name)
+        }
+    }
+
     private fun assertGolden(
         name: String,
         document: ExportDocument,
