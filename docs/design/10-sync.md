@@ -1025,6 +1025,15 @@ Each field's clock is the wire form of its row's `hlc` and **row's `nodeId`**. L
 4. Raise `sync_state.hlc` to the largest clock received in the page (applied, staged, parked or lost, [Hybrid logical clocks](#hybrid-logical-clocks)); store `cursor`; set `applying = 0`; commit. A crash before the commit re-applies the page idempotently. A record that fails validation (caps, types, URL schemes, an unknown collection) is skipped and counted in diagnostics, and the cursor still advances past it, so one hostile or too-new record cannot block every later round.
 5. After commit, drain `SyncApplyEffects` (settings and staged secrets); complete guard-approved removals through `PodcastRepository.unsubscribe(ids, origin = SYNC)` and group deletes, retaining their journal until success; reconcile `GroupChannelSync.sync()`; request first fetch of due pending podcasts (`import-sync` on Android, desktop refresh lane), artwork and notices. Required effects recover on restart even when the committed cursor already passed their records ([Durable apply effects](#durable-apply-effects)).
 
+**Implementation note (2026-12-28, first fetch after a pull).** Nothing
+called `RefreshController.requestFirstFetch()`, so podcasts added by sync
+stayed empty until the next periodic refresh. `SyncEngine` now requests it
+at the end of every completed pull, and `FirstLinkMerger` when a link
+completes, if a due `PENDING_FIRST_FETCH` row exists. The check reads the
+table, so the next round repeats a request that was lost with the process.
+Within one process each batch of new rows is requested once, because
+fetching a large library outlasts many rounds.
+
 ### Parked state and stubs
 
 - **Stubs.** An `episode` record that is effectively in progress or favourite, or an `upnext`/`session` reference, whose episode is not ingested yet but whose hints include `enc` or `ytId`, becomes a stub through 02's stub insert ([02 Restore matching](02-data-model.md#restore-matching): `inFeed = 0`, `isNew = 0`, `contentHash = 0`). Played-only and empty records never create stubs, so D23 retention keeps working.

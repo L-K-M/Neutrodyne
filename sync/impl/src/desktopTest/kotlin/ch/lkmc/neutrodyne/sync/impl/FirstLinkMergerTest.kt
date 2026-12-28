@@ -1524,6 +1524,38 @@ class FirstLinkMergerTest {
             }
         }
 
+    /** Adopting the server's library runs no push round, so the link itself asks for the feeds. */
+    @Test
+    fun useServerRequestsTheFirstFetchOfTheAdoptedPodcasts() =
+        runTest {
+            val db = TestDb.inMemory()
+            var requests = 0
+            try {
+                link(db, deviceId = device)
+                // The port inserts the server's podcasts as pending rows.
+                db.podcastDao().insertPodcast(
+                    podcastEntity(
+                        syncId = podcastSyncId,
+                        status = ch.lkmc.neutrodyne.core.model.PodcastStatus.PENDING_FIRST_FETCH,
+                    ),
+                )
+                val merger =
+                    mergerOf(
+                        db,
+                        CountingClient(listOf(podcastRecord())),
+                        FakeLibraryMerger(),
+                        requestFirstFetch = { requests++ },
+                    )
+
+                val result = merger.merge(FirstLinkChoice.USE_SERVER)
+
+                assertTrue(result is FirstLinkResult.Completed, "$result")
+                assertEquals(1, requests)
+            } finally {
+                db.close()
+            }
+        }
+
     /** "Use the server's library" runs 05's Replace column through the port (LINK_REPLACE). */
     @Test
     fun useServerRunsTheLinkReplaceThroughThePort() =
@@ -3464,12 +3496,13 @@ class FirstLinkMergerTest {
         effects: SyncApplyEffects = newEffects(db),
         secrets: FakeSecretStore = FakeSecretStore(),
         beforeMerge: suspend () -> Unit = {},
+        requestFirstFetch: () -> Unit = {},
     ): FirstLinkMerger =
         FirstLinkMerger(
             db = db,
             client = client,
             applier = applier(db),
-            engine = engine(db, client, activity),
+            engine = engine(db, client, activity, requestFirstFetch = requestFirstFetch),
             libraryMerger = library,
             storagePaths = paths,
             effects = effects,
@@ -3725,6 +3758,7 @@ class FirstLinkMergerTest {
         secrets: FakeSecretStore = FakeSecretStore(),
         noticeBus: SyncNoticeBus = SyncNoticeBus(),
         recover: (suspend (SyncStateEntity, SyncClient) -> SyncReport)? = null,
+        requestFirstFetch: () -> Unit = {},
     ): SyncEngine {
         val writeLocks = TestSettingsWriteCoordinator()
         val settings =
@@ -3757,6 +3791,7 @@ class FirstLinkMergerTest {
             notices = noticeBus,
             refreshPreferences = { flags.refreshFromStore(address) },
             recoverExpiredCursor = recover,
+            requestFirstFetch = requestFirstFetch,
         )
     }
 

@@ -10,6 +10,7 @@ import ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase
 import ch.lkmc.neutrodyne.core.domain.GroupChannelSync
 import ch.lkmc.neutrodyne.core.domain.LocalNetworkGate
 import ch.lkmc.neutrodyne.core.domain.PlaybackSyncPort
+import ch.lkmc.neutrodyne.core.domain.RefreshController
 import ch.lkmc.neutrodyne.core.domain.SecretStore
 import ch.lkmc.neutrodyne.core.domain.ServerFeedCache
 import ch.lkmc.neutrodyne.core.domain.SettingsSyncPort
@@ -217,6 +218,7 @@ object SyncBindings {
         merger: Provider<FirstLinkMerger>,
         identity: SyncIdentityLock,
         diagnosticsRuntime: SyncRuntimeDiagnostics,
+        refresh: Provider<RefreshController>,
     ): SyncEngine =
         SyncEngine(
             db = db,
@@ -236,6 +238,7 @@ object SyncBindings {
             // A committed session record re-evaluates the durable offer after the page's
             // commit — the adopter never runs inside the apply transaction.
             onSessionApplied = { adopter.evaluate() },
+            requestFirstFetch = { refresh().requestFirstFetch() },
             refreshPreferences = { flags.refreshFromStore(address) },
             recoverExpiredCursor = { expected, scoped -> merger().resyncForRound(expected, scoped) },
             identity = identity,

@@ -1579,6 +1579,8 @@ class FirstLinkMerger(
                 db.syncStateDao().upsert(it.copy(enabled = true, linkedAt = clock.now()))
             }
         }
+        // Adopting the server's library runs no round that would ask for its feeds.
+        engine.requestPendingFirstFetch()
     }
 
     private suspend fun nodeId(): NodeId =

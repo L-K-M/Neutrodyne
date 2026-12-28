@@ -14,8 +14,10 @@ import ch.lkmc.neutrodyne.core.model.ContextType
 import ch.lkmc.neutrodyne.core.testing.FakeCredentialCommitCoordinator
 import ch.lkmc.neutrodyne.core.testing.FakeLocalNetworkGate
 import ch.lkmc.neutrodyne.core.testing.FakePlaybackSyncPort
+import ch.lkmc.neutrodyne.core.testing.FakeRefreshController
 import ch.lkmc.neutrodyne.core.testing.FakeSecretStore
 import ch.lkmc.neutrodyne.core.testing.FakeSettingsSyncPort
+import ch.lkmc.neutrodyne.core.testing.FakeSyncServerAddress
 import ch.lkmc.neutrodyne.core.testing.TestClock
 import ch.lkmc.neutrodyne.core.testing.database.TestDb
 import ch.lkmc.neutrodyne.core.testing.database.episodeEntity
@@ -46,6 +48,7 @@ import ch.lkmc.neutrodyne.sync.protocol.dto.LinkTokenRequest
 import ch.lkmc.neutrodyne.sync.protocol.dto.LoginRequest
 import ch.lkmc.neutrodyne.sync.protocol.dto.SyncResponse
 import ch.lkmc.neutrodyne.sync.protocol.dto.TokenResponse
+import dev.zacsweers.metro.Provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -718,6 +721,93 @@ class SyncEngineTest {
             }
         }
 
+    /**
+     * 03 Subscriptions that arrive through sync: a pulled podcast is a pending row, which stays
+     * empty until the next periodic refresh unless the round asks for its first fetch.
+     */
+    @Test
+    fun aRoundRequestsTheFirstFetchOfEachPulledPodcastOnce() =
+        runTest {
+            val server = InMemorySyncServer { NOW }
+            var requests = 0
+            val a = device("a", server, requestFirstFetch = { requests++ })
+            val b = device("b", server)
+            try {
+                a.round()
+                assertEquals(0, requests, "nothing is pending yet")
+
+                b.addPodcast(syncId("0b"), "https://b.example/feed", "B")
+                b.round()
+                a.round()
+                assertEquals(1, requests)
+
+                // A long first fetch leaves rows pending; later rounds must not queue it again.
+                a.round()
+                assertEquals(1, requests)
+
+                b.addPodcast(syncId("0c"), "https://c.example/feed", "C")
+                b.round()
+                a.round()
+                assertEquals(2, requests)
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+
+    /** The binding hands the engine the refresh controller; without it no feed is ever requested. */
+    @Test
+    fun theBoundEngineRequestsTheFirstFetchFromTheRefreshController() =
+        runTest {
+            val server = InMemorySyncServer { NOW }
+            val a = device("a", server)
+            val b = device("b", server)
+            val refresh = FakeRefreshController()
+            try {
+                val address = FakeSyncServerAddress().apply { setServerUrl("https://sync.example") }
+                val engine =
+                    SyncBindings.syncEngine(
+                        db = a.db,
+                        client = a.client,
+                        applier = a.applier,
+                        playback = NoPlaybackSync,
+                        clock = a.clock,
+                        secrets = a.secrets,
+                        flags = SyncFlags(),
+                        address = address,
+                        tokens = SyncTokenStore(a.secrets).apply { save("sync.example", "token") },
+                        activity = SyncActivityState(),
+                        gate = a.gate,
+                        effects = a.effects,
+                        capture = SettingsCapture(a.db, a.settingsPort, a.writeLocks) { true },
+                        notices = SyncNoticeBus(),
+                        adopter =
+                            SessionAdopter(
+                                db = a.db,
+                                playback = NoPlaybackSync,
+                                names = DeviceNames { null },
+                                clock = a.clock,
+                                secrets = a.secrets,
+                                sharePasswords = { false },
+                                scope = backgroundScope,
+                            ),
+                        merger = Provider { error("no cursor recovery in this test") },
+                        identity = SyncIdentityLock(),
+                        diagnosticsRuntime = SyncRuntimeDiagnostics(),
+                        refresh = Provider { refresh },
+                    )
+                b.addPodcast(syncId("0b"), "https://b.example/feed", "B")
+                b.round()
+
+                engine.round(SyncRoundReason.SYNC_NOW)
+
+                assertEquals(listOf("requestFirstFetch()"), refresh.calls)
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+
     @Test
     fun aMalformedRecordClockDoesNotFailTheRound() =
         runTest {
@@ -1025,6 +1115,7 @@ class SyncEngineTest {
         private val activity: SyncActivityState = SyncActivityState(),
         playback: PlaybackSyncPort = NoPlaybackSync,
         onSessionApplied: suspend () -> Unit = {},
+        requestFirstFetch: () -> Unit = {},
     ) {
         val clock = TestClock(NOW)
         val secrets = FakeSecretStore()
@@ -1042,34 +1133,35 @@ class SyncEngineTest {
                 credentials,
                 "__absent_cache__".toPath(),
             )
+        val applier =
+            SyncApplier(
+                db = db,
+                clock = clock,
+                secrets = secrets,
+                settings = settingsPort,
+                playback = playback,
+                syncIngestHook = SyncIngestHook.None,
+                channelSync =
+                    object : GroupChannelSync {
+                        override suspend fun sync() = Unit
+
+                        override suspend fun onUuidChanged(
+                            oldUuid: String,
+                            newUuid: String,
+                        ) = Unit
+
+                        override suspend fun onDeleted(uuid: String) = Unit
+                    },
+                notices = SyncNoticeBus(),
+                deviceNames = ClientDeviceNames { emptyList() },
+                sharePasswords = { false },
+                coordinator = credentials,
+            )
         val engine =
             SyncEngine(
                 db = db,
                 client = client,
-                applier =
-                    SyncApplier(
-                        db = db,
-                        clock = clock,
-                        secrets = secrets,
-                        settings = settingsPort,
-                        playback = playback,
-                        syncIngestHook = SyncIngestHook.None,
-                        channelSync =
-                            object : GroupChannelSync {
-                                override suspend fun sync() = Unit
-
-                                override suspend fun onUuidChanged(
-                                    oldUuid: String,
-                                    newUuid: String,
-                                ) = Unit
-
-                                override suspend fun onDeleted(uuid: String) = Unit
-                            },
-                        notices = SyncNoticeBus(),
-                        deviceNames = ClientDeviceNames { emptyList() },
-                        sharePasswords = { false },
-                        coordinator = credentials,
-                    ),
+                applier = applier,
                 playback = playback,
                 clock = clock,
                 secrets = secrets,
@@ -1105,6 +1197,7 @@ class SyncEngineTest {
                 capture = SettingsCapture(db, settingsPort, writeLocks) { true },
                 notices = SyncNoticeBus(),
                 onSessionApplied = onSessionApplied,
+                requestFirstFetch = requestFirstFetch,
             )
 
         suspend fun round() = engine.round(SyncRoundReason.SYNC_NOW)
@@ -1194,6 +1287,7 @@ class SyncEngineTest {
         server: InMemorySyncServer,
         playback: PlaybackSyncPort = NoPlaybackSync,
         onSessionApplied: suspend () -> Unit = {},
+        requestFirstFetch: () -> Unit = {},
     ): Device {
         val db = TestDb.inMemory()
         val deviceId = syncId("d0$name")
@@ -1215,6 +1309,7 @@ class SyncEngineTest {
             InMemorySyncClient(server, deviceId),
             playback = playback,
             onSessionApplied = onSessionApplied,
+            requestFirstFetch = requestFirstFetch,
         )
     }
 
