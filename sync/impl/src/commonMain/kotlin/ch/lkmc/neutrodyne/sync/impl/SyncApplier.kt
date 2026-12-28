@@ -230,13 +230,18 @@ class SyncApplier(
         return runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull()?.rid
     }
 
+    /**
+     * Merges one record and writes its projection. [fromJournal] marks the retry of a parked row:
+     * it is not parked again, and its projection is due even if `sync_clock` holds its values
+     * already, because a first link stores the clocks of the records it parks as well.
+     */
     private suspend fun applyRecord(
         dto: RecordDto,
         roundId: Long,
         stagedAuth: StagedAuth? = null,
         dropKeys: MutableList<String> = mutableListOf(),
         feedsNeedingCredentials: MutableList<Long> = mutableListOf(),
-        journalParked: Boolean = true,
+        fromJournal: Boolean = false,
         remotePlayed: MutableList<RemotePlayedMark>,
     ): RecordOutcome {
         val coll =
@@ -253,7 +258,7 @@ class SyncApplier(
         val accepted = stored.confirm(incoming)
         val authField = incoming.fields["auth"]
         val merge = SyncRecordMerger.merge(stored?.state, pending, incoming.withoutField("auth"))
-        if (merge.advanced.isEmpty() && merge.lost.isEmpty() && merge.record == stored?.state) {
+        if (!fromJournal && merge.advanced.isEmpty() && merge.lost.isEmpty() && merge.record == stored?.state) {
             // A lost ACK can make an equal echo the first durable proof of acceptance.
             clockStore.put(coll.wire, resolved.rid, checkNotNull(stored).withConfirmed(accepted))
             return RecordOutcome.Stale
@@ -327,7 +332,7 @@ class SyncApplier(
             )
             deleteLostPending(coll.wire, resolved.rid, merge.advanced)
         }
-        if (outcome is RecordOutcome.Parked && journalParked) {
+        if (outcome is RecordOutcome.Parked && !fromJournal) {
             park(coll, resolved, incoming, dto)
         }
         return outcome
@@ -1049,7 +1054,7 @@ class SyncApplier(
                 invalid++
                 continue
             }
-            when (applyRecord(dto!!, roundId = 0L, journalParked = false, remotePlayed = remotePlayed)) {
+            when (applyRecord(dto!!, roundId = 0L, fromJournal = true, remotePlayed = remotePlayed)) {
                 RecordOutcome.Applied -> {
                     resolved += row.id
                     applied++
