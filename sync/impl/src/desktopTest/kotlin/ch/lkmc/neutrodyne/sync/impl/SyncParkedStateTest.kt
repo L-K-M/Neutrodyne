@@ -2,7 +2,11 @@
 
 package ch.lkmc.neutrodyne.sync.impl
 
+import androidx.room3.useWriterConnection
 import androidx.room3.withWriteTransaction
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
 import ch.lkmc.neutrodyne.core.common.Outcome
 import ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase
 import ch.lkmc.neutrodyne.core.database.SyncStateEntity
@@ -30,6 +34,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -625,6 +630,215 @@ class SyncParkedStateTest {
             }
         }
 
+    /** On a new device these rows are the whole listening history, and none of them can match yet. */
+    @Test
+    fun theRestartPassLeavesAPodcastToItsFirstFetch() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+                seedPodcast(db, podcastSyncId)
+                val applier = applier(db)
+                applier.applyPage(
+                    listOf(
+                        episodeRecord(
+                            podcastSyncId,
+                            "g:one",
+                            MatchHints(guid = "one"),
+                            "played" to bool(true),
+                            "playedAt" to int(5L),
+                        ),
+                    ),
+                    roundId = now,
+                )
+
+                val result = parkedApplier(db, applier).retryAll()
+
+                assertEquals(0, result.parked, "a retry can match nothing before the first ingest")
+                assertEquals(1, db.syncParkedDao().count())
+            } finally {
+                db.close()
+            }
+        }
+
+    /** A feed that is gone never ingests, so only the restart pass can still place its favourites. */
+    @Test
+    fun theRestartPassStubsTheFavouritesOfAFeedThatCannotBeFetched() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+                val applier = applier(db)
+                applier.applyPage(
+                    listOf(
+                        episodeRecord(
+                            podcastSyncId,
+                            "g:one",
+                            MatchHints(guid = "one", enc = "https://cdn.example.com/one.mp3"),
+                            "fav" to bool(true),
+                        ),
+                    ),
+                    roundId = now,
+                )
+                applier.applyPage(
+                    listOf(podcastRecord(podcastSyncId, "feedUrl" to text("https://example.com/feed"))),
+                    roundId = now + 1,
+                )
+                db.useWriterConnection { connection ->
+                    connection.usePrepared("UPDATE podcast SET lastAttemptAt = $now, failureCount = 1") { it.step() }
+                }
+
+                val result = parkedApplier(db, applier).retryAll()
+
+                assertEquals(1, result.applied)
+                assertEquals(0, db.syncParkedDao().count())
+                val podcastId = checkNotNull(db.podcastDao().bySyncId(podcastSyncId)).id
+                assertNotNull(db.episodeDao().byIdentityKey(podcastId, "g:one"))
+            } finally {
+                db.close()
+            }
+        }
+
+    /** A page holds up to a thousand records, and a podcast can have thousands parked already. */
+    @Test
+    fun aPageReadsThePodcastsParkedRowsOnce() =
+        runTest {
+            val statements = StatementLog()
+            val db = TestDb.inMemory(driver = statements)
+            try {
+                link(db)
+                val applier = applier(db)
+                val keys = (1..40).map { "g:$it" }
+
+                fun page(vararg fields: Pair<String, FieldValue>) =
+                    keys.map { episodeRecord(podcastSyncId, it, MatchHints(guid = it), *fields) }
+                applier.applyPage(page("played" to bool(true), "playedAt" to int(5L)), roundId = now)
+                statements.clear()
+
+                val result = applier.applyPage(page("pos" to pos(777L)), roundId = now + 1)
+
+                assertEquals(keys.size, result.parked)
+                assertEquals(1, statements.count { "FROM sync_parked WHERE podcastSyncId" in it })
+                // Every record still joined the row that holds its earlier fields.
+                val rows = db.syncParkedDao().forPodcast(podcastSyncId)
+                assertEquals(keys.toSet(), rows.map { it.identityKey }.toSet())
+                assertEquals(keys.size, rows.size)
+                assertTrue(rows.all { "\"playedAt\"" in it.record && "\"pos\"" in it.record })
+            } finally {
+                db.close()
+            }
+        }
+
+    /** Every episode that has left its feed falls through to the podcast's whole episode list. */
+    @Test
+    fun aPageReadsThePodcastsEpisodesOnce() =
+        runTest {
+            val statements = StatementLog()
+            val db = TestDb.inMemory(driver = statements)
+            try {
+                link(db)
+                val podcastId = seedPodcast(db, podcastSyncId)
+                val byGuid = ingestEpisode(db, podcastId, "g:local", guid = "known")
+                val gone = (1..40).map { "g:gone-$it" }
+                statements.clear()
+
+                val result =
+                    applier(db).applyPage(
+                        (gone.map { it to it } + ("g:other-key" to "known")).map { (key, guid) ->
+                            episodeRecord(
+                                podcastSyncId,
+                                key,
+                                MatchHints(guid = guid),
+                                "played" to bool(true),
+                                "playedAt" to int(5L),
+                            )
+                        },
+                        roundId = now,
+                    )
+
+                assertEquals(gone.size, result.parked)
+                assertEquals(1, result.applied)
+                assertEquals(5L, db.episodeStateDao().byEpisode(byGuid)?.playedAt)
+                assertEquals(
+                    1,
+                    statements.count { "FROM episode WHERE podcastId = ?" in it && "identityKey = ?" !in it },
+                )
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun aStubIsFoundByTheRestOfItsPage() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+                val podcastId = seedPodcast(db, podcastSyncId)
+                val enclosure = "https://cdn.example.com/one.mp3"
+
+                val played = arrayOf("played" to bool(true), "playedAt" to int(5L))
+
+                val result =
+                    applier(db).applyPage(
+                        listOf(
+                            episodeRecord(podcastSyncId, "k:1", MatchHints(guid = "one"), *played),
+                            episodeRecord(
+                                podcastSyncId,
+                                "k:2",
+                                MatchHints(guid = "two", enc = enclosure),
+                                "fav" to bool(true),
+                            ),
+                            episodeRecord(podcastSyncId, "k:3", MatchHints(guid = "three", enc = enclosure), *played),
+                        ),
+                        roundId = now,
+                    )
+
+                assertEquals(1, result.parked)
+                assertEquals(2, result.applied)
+                val stub = assertNotNull(db.episodeDao().byIdentityKey(podcastId, "k:2"))
+                assertNull(db.episodeDao().byIdentityKey(podcastId, "k:3"))
+                assertEquals(5L, db.episodeStateDao().byEpisode(stub.id)?.playedAt)
+            } finally {
+                db.close()
+            }
+        }
+
+    /** 10 Pull and apply's collection order: nothing waits for a podcast of its own page. */
+    @Test
+    fun aPagesPodcastsAndGroupsApplyBeforeTheRecordsThatNeedThem() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+
+                val result =
+                    applier(db).applyPage(
+                        listOf(
+                            episodeRecord(
+                                podcastSyncId,
+                                "g:one",
+                                MatchHints(guid = "one", enc = "https://cdn.example.com/one.mp3"),
+                                "fav" to bool(true),
+                            ),
+                            memberRecord(groupUuid, podcastSyncId, "ok" to text("a1")),
+                            groupRecord(groupUuid, "name" to text("News"), "ok" to text("a0")),
+                            podcastRecord(podcastSyncId, "feedUrl" to text("https://example.com/feed")),
+                        ),
+                        roundId = now,
+                    )
+
+                assertEquals(4, result.applied)
+                assertEquals(0, result.parked)
+                val podcastId = checkNotNull(db.podcastDao().bySyncId(podcastSyncId)).id
+                assertNotNull(db.episodeDao().byIdentityKey(podcastId, "g:one"))
+                val group = checkNotNull(db.groupDao().groupByUuid(groupUuid))
+                assertEquals(1, db.groupDao().membersOf(group.id).size)
+            } finally {
+                db.close()
+            }
+        }
+
     @Test
     fun firstLinkMergerRowsRecoverThroughTheHook() =
         runTest {
@@ -1105,4 +1319,40 @@ class SyncParkedStateTest {
     ): FieldValue = FieldValue(JsonObject(buildMap { put("ms", JsonPrimitive(ms)) }), clock(10).toString(), reset)
 
     private fun clock(counter: Long): Hlc = Hlc.of(now, counter, remote)
+}
+
+/** Records each statement when it runs; Room keeps prepared ones, so preparing them says less. */
+private class StatementLog(
+    private val delegate: SQLiteDriver = TestDb.bundledDriver(),
+) : SQLiteDriver {
+    private val executed = CopyOnWriteArrayList<String>()
+
+    override val hasConnectionPool: Boolean get() = delegate.hasConnectionPool
+
+    fun clear() = executed.clear()
+
+    fun count(matches: (String) -> Boolean): Int = executed.count(matches)
+
+    override fun open(fileName: String): SQLiteConnection {
+        val connection = delegate.open(fileName)
+        return object : SQLiteConnection by connection {
+            override fun prepare(sql: String): SQLiteStatement {
+                val statement = connection.prepare(sql)
+                return object : SQLiteStatement by statement {
+                    private var running = false
+
+                    override fun step(): Boolean {
+                        if (!running) executed += sql
+                        running = true
+                        return statement.step()
+                    }
+
+                    override fun reset() {
+                        running = false
+                        statement.reset()
+                    }
+                }
+            }
+        }
+    }
 }

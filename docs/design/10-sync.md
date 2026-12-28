@@ -1025,6 +1025,15 @@ Each field's clock is the wire form of its row's `hlc` and **row's `nodeId`**. L
 4. Raise `sync_state.hlc` to the largest clock received in the page (applied, staged, parked or lost, [Hybrid logical clocks](#hybrid-logical-clocks)); store `cursor`; set `applying = 0`; commit. A crash before the commit re-applies the page idempotently. A record that fails validation (caps, types, URL schemes, an unknown collection) is skipped and counted in diagnostics, and the cursor still advances past it, so one hostile or too-new record cannot block every later round.
 5. After commit, drain `SyncApplyEffects` (settings and staged secrets); complete guard-approved removals through `PodcastRepository.unsubscribe(ids, origin = SYNC)` and group deletes, retaining their journal until success; reconcile `GroupChannelSync.sync()`; request first fetch of due pending podcasts (`import-sync` on Android, desktop refresh lane), artwork and notices. Required effects recover on restart even when the committed cursor already passed their records ([Durable apply effects](#durable-apply-effects)).
 
+**Implementation note (2026-12-29, a page of a large library).** The
+collection order above is now the one the code uses; it sorted by wire
+name before, so a page's episodes were parked although the page carried
+their podcasts. Episode records are also ordered by podcast. For the
+podcast it is at, a page's transaction keeps the keys of the parked rows
+and the matcher's candidates, so both are read once per podcast instead
+of once per record. Parking a history of 100,000 records was quadratic
+before.
+
 **Implementation note (2026-12-28, first fetch after a pull).** Nothing
 called `RefreshController.requestFirstFetch()`, so podcasts added by sync
 stayed empty until the next periodic refresh. `SyncEngine` now requests it
@@ -1038,7 +1047,7 @@ fetching a large library outlasts many rounds.
 
 - **Stubs.** An `episode` record that is effectively in progress or favourite, or an `upnext`/`session` reference, whose episode is not ingested yet but whose hints include `enc` or `ytId`, becomes a stub through 02's stub insert ([02 Restore matching](02-data-model.md#restore-matching): `inFeed = 0`, `isNew = 0`, `contentHash = 0`). Played-only and empty records never create stubs, so D23 retention keeps working.
 - **Parked.** Other unresolved live references are stored in `sync_parked` (`podcastSyncId`, `identityKey`, `guid`, `enclosureKey = UrlNormalizer.forIdentity(enc)`, the record JSON, `receivedAt`): episode records of known podcasts not yet ingested, and live `member` and `upnext` records whose podcast is missing (members use `identityKey = "@member:" + groupUuid`).
-- **Release.** 03's ingestion calls `SyncIngestHook.afterIngest(podcastId)` after inserting episodes; `SyncParkedStateApplier` loads the podcast's parked rows, matches them with 02's restore ladder and applies the matched ones with `applying = 1`. Podcast or group inserts by `SyncApplier` release their parked members in the same transaction. A retry re-reads each journal row after acquiring the write transaction: unlink or expiry can remove it, and another page can add fields after the initial read. Removed rows are skipped; accumulated fields are applied before deleting the journal row. A retry writes the projection even when `sync_clock` already holds the record's values: the first link stores the clocks of the records it parks too, and such a row used to be dropped as already known, so a new device showed its whole history as unplayed.
+- **Release.** 03's ingestion calls `SyncIngestHook.afterIngest(podcastId)` after inserting episodes; `SyncParkedStateApplier` loads the podcast's parked rows, matches them with 02's restore ladder and applies the matched ones with `applying = 1`. Podcast or group inserts by `SyncApplier` release their parked members in the same transaction. A retry re-reads each journal row after acquiring the write transaction: unlink or expiry can remove it, and another page can add fields after the initial read. Removed rows are skipped; accumulated fields are applied before deleting the journal row. At each start `SyncParkedRecoveryInitializer` retries the podcasts whose release a crash can have skipped, with one transaction per podcast. A podcast that still waits for its first fetch is left to it (implementation note 2026-12-29: a new device parks its whole listening history, and retrying all of it in one transaction held up every start until the feeds were loaded). A retry writes the projection even when `sync_clock` already holds the record's values: the first link stores the clocks of the records it parks too, and such a row used to be dropped as already known, so a new device showed its whole history as unplayed.
 - **Expiry.** Parked rows are deleted with their podcast's tombstone and by `db-maintenance` after 180 days (02).
 
 ### Sync round
