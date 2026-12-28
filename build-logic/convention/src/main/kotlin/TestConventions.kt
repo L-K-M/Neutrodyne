@@ -122,9 +122,11 @@ private val MUTATION_OWNERS =
         ":core:data" to "desktopTest",
         ":feeds:jvm" to "test",
         ":youtube:api" to "desktopTest",
+        ":sync:impl" to "desktopTest",
         ":sync:protocol" to "desktopTest",
     )
-private val CAPPED_TESTS = listOf("*MutationRobustnessTest", "*HostileInputTest", "*SnapshotScaleTest")
+private val CAPPED_TESTS =
+    listOf("*MutationRobustnessTest", "*HostileInputTest", "*SnapshotScaleTest", "*FirstLinkScaleTest")
 
 /**
  * The capped robustness tests run in their own `mutationTest` task with a small heap; the base task excludes them.

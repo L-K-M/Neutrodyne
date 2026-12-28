@@ -11,7 +11,6 @@ import ch.lkmc.neutrodyne.core.database.EpisodeStateEntity
 import ch.lkmc.neutrodyne.core.database.NeutrodyneDatabase
 import ch.lkmc.neutrodyne.core.domain.LibraryMerger
 import ch.lkmc.neutrodyne.core.model.MergePolicy
-import ch.lkmc.neutrodyne.core.model.MergedRecord
 import ch.lkmc.neutrodyne.core.model.RestoreCategory
 import ch.lkmc.neutrodyne.core.model.settings.AllSettingKeys
 import ch.lkmc.neutrodyne.feeds.backup.BackupCodec
@@ -41,6 +40,7 @@ import ch.lkmc.neutrodyne.sync.protocol.RecordState
 import ch.lkmc.neutrodyne.sync.protocol.SyncCollection
 import ch.lkmc.neutrodyne.sync.protocol.SyncErrorCode
 import ch.lkmc.neutrodyne.sync.protocol.SyncJson
+import ch.lkmc.neutrodyne.sync.protocol.dto.FieldValue
 import ch.lkmc.neutrodyne.sync.protocol.dto.RecordDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
@@ -55,10 +55,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okio.FileHandle
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
 import okio.buffer
+import okio.use
+import okio.utf8Size
 
 /** The outcome of a first-link step (10 First-link choices). */
 sealed interface FirstLinkResult {
@@ -77,9 +80,17 @@ const val SYNC_MIN_CLOCK_MS = 1_577_836_800_000L
 /** `Hlc`'s counter bits; a raw wall-clock tick is `millis << 16`. */
 private const val HLC_COUNTER_BITS = 16
 
-/** The pull's result over the staging file: the records, where the snapshot ends, the max clock. */
+/**
+ * A complete staging file: its record count, where the snapshot ends and its newest clock. The
+ * records stay on disk ([FirstLinkMerger.forEachStaged]), because those of a large account do not
+ * fit into a phone's heap. Only the `auth` fields are here, by the reference their line carries:
+ * the file must not hold them, and the merge reads the records inside its write transaction,
+ * where the protected store is out of reach.
+ */
 private class StagedPull(
-    val records: List<RecordDto>,
+    val file: Path,
+    val size: Int,
+    val auths: Map<String, FieldValue>,
     val cursor: String?,
     val maxClockPacked: Long,
 )
@@ -89,15 +100,6 @@ private data class FullResyncPull(
     val report: ch.lkmc.neutrodyne.sync.api.SyncReport,
     val cursor: String?,
     val maxClockPacked: Long,
-)
-
-/** One staged episode's park hints; [podcastSyncId] keys them for the parking callback. */
-private data class EpisodeParkHints(
-    val podcastSyncId: String,
-    val guid: String?,
-    val enclosureUrl: String?,
-    val externalMediaId: String?,
-    val recordJson: String,
 )
 
 /**
@@ -312,7 +314,7 @@ class FirstLinkMerger(
     }
 
     /** The staged live podcasts and groups whose key or `nameKey` is not in the given library. */
-    private fun countServerOnly(
+    private suspend fun countServerOnly(
         pull: StagedPull,
         backupPodcastKeys: Set<String>,
         backupGroupNames: Set<String>,
@@ -321,32 +323,25 @@ class FirstLinkMerger(
             backupGroupNames.mapNotNull { (GroupNames.validate(it) as? GroupNames.Validation.Valid)?.nameKey }.toSet()
         var podcasts = 0
         var groups = 0
-        for (dto in pull.records) {
-            when (runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull()) {
-                SyncCollection.PODCAST -> {
-                    val feedUrl =
-                        dto.fields["feedUrl"]
-                            ?.v
-                            ?.jsonPrimitive
-                            ?.contentOrNull
-                    val key = feedUrl?.let(UrlNormalizer::forIdentity)
-                    val live = (dto.fields["subscribed"]?.v as? JsonPrimitive)?.booleanOrNull != false
-                    if (live && key != null && key !in backupPodcastKeys) podcasts++
-                }
-
-                SyncCollection.GROUP -> {
-                    val name =
-                        dto.fields["name"]
-                            ?.v
-                            ?.jsonPrimitive
-                            ?.contentOrNull
-                    val nameKey = name?.let { (GroupNames.validate(it) as? GroupNames.Validation.Valid)?.nameKey }
-                    val live = (dto.fields["deleted"]?.v as? JsonPrimitive)?.booleanOrNull != true
-                    if (live && nameKey != null && nameKey !in backupNameKeys) groups++
-                }
-
-                else -> {}
-            }
+        forEachStaged(pull, only = SyncCollection.PODCAST) { dto, _ ->
+            val feedUrl =
+                dto.fields["feedUrl"]
+                    ?.v
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+            val key = feedUrl?.let(UrlNormalizer::forIdentity)
+            val live = (dto.fields["subscribed"]?.v as? JsonPrimitive)?.booleanOrNull != false
+            if (live && key != null && key !in backupPodcastKeys) podcasts++
+        }
+        forEachStaged(pull, only = SyncCollection.GROUP) { dto, _ ->
+            val name =
+                dto.fields["name"]
+                    ?.v
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+            val nameKey = name?.let { (GroupNames.validate(it) as? GroupNames.Validation.Valid)?.nameKey }
+            val live = (dto.fields["deleted"]?.v as? JsonPrimitive)?.booleanOrNull != true
+            if (live && nameKey != null && nameKey !in backupNameKeys) groups++
         }
         return podcasts to groups
     }
@@ -362,31 +357,47 @@ class FirstLinkMerger(
         onProgress(LinkPhase.PREPARING, 0, UNKNOWN_TOTAL)
         // A fresh node needs its own rows seeded before the record merge decides winners.
         seedLocalRows()
-        val staged = mapToStagingDirectory(pull, MergePolicy.LINK_MERGE)
-        val applied = ArrayList<MergedRecord>()
-        val hints = staged.parkHints
-        val outcome =
-            libraryMerger.mergeStaged(
-                stagingDir = staged.dir.toString(),
-                policy = MergePolicy.LINK_MERGE,
-                onUnmatched = { podcastSyncId, identityKey -> park(podcastSyncId, identityKey, hints) },
-                progress = { done, total -> onProgress(LinkPhase.PREPARING, done, total) },
-                onApplied = { applied += it },
-            )
-        if (outcome !is ch.lkmc.neutrodyne.core.common.Outcome.Success<*>) {
-            return FirstLinkResult.Failed("mergeStaged failed: $outcome")
-        }
-        mergeReceivedClocks(pull.records)
+        mergeStaged(pull, MergePolicy.LINK_MERGE, onProgress)?.let { return it }
+        mergeReceivedClocks(pull)
         // Step 4: adopt the cursor and clocks before any bootstrap write, so capture is
         // admitted while the local winners are re-stamped with their own times.
         adoptPulledState(pull.cursor, pull.maxClockPacked)
         captureLocalWinners(onProgress)
-        journalPendingSettings(pull.records)
+        journalPendingSettings(pull)
         effects.drainSettings()
         pushOutbox(onProgress)
         completeLink()
         discardStaging()
-        return FirstLinkResult.Completed(pull.records.size)
+        return FirstLinkResult.Completed(pull.size)
+    }
+
+    /**
+     * Maps the staged records for 05's port and merges them under [policy], parking every episode
+     * record this device has no episode for yet. Returns the failure, or null once merged.
+     */
+    private suspend fun mergeStaged(
+        pull: StagedPull,
+        policy: MergePolicy,
+        onProgress: (LinkPhase, Int, Int) -> Unit,
+    ): FirstLinkResult.Failed? {
+        val staged = mapToStagingDirectory(pull, policy)
+        // A resumed merge re-runs the same unmatched lines: park each record once.
+        for (key in db.syncParkedDao().keys()) staged.episodeOffsets.remove(key.podcastSyncId + key.identityKey)
+        val outcome =
+            fileSystem.openReadOnly(pull.file).use { records ->
+                libraryMerger.mergeStaged(
+                    stagingDir = staged.dir.toString(),
+                    policy = policy,
+                    onUnmatched = { podcastSyncId, identityKey ->
+                        staged.episodeOffsets.remove(podcastSyncId + identityKey)?.let { offset ->
+                            park(podcastSyncId, identityKey, records.stagedRecordAt(offset))
+                        }
+                    },
+                    progress = { done, total -> onProgress(LinkPhase.PREPARING, done, total) },
+                )
+            }
+        if (outcome is ch.lkmc.neutrodyne.core.common.Outcome.Success<*>) return null
+        return FirstLinkResult.Failed("mergeStaged failed: $outcome")
     }
 
     private suspend fun useServer(
@@ -395,18 +406,7 @@ class FirstLinkMerger(
     ): FirstLinkResult {
         val pull = pullStaged(roundId, resume = true, onProgress)
         onProgress(LinkPhase.PREPARING, 0, UNKNOWN_TOTAL)
-        val staged = mapToStagingDirectory(pull, MergePolicy.LINK_REPLACE)
-        val hints = staged.parkHints
-        val outcome =
-            libraryMerger.mergeStaged(
-                stagingDir = staged.dir.toString(),
-                policy = MergePolicy.LINK_REPLACE,
-                onUnmatched = { podcastSyncId, identityKey -> park(podcastSyncId, identityKey, hints) },
-                progress = { done, total -> onProgress(LinkPhase.PREPARING, done, total) },
-            )
-        if (outcome !is ch.lkmc.neutrodyne.core.common.Outcome.Success<*>) {
-            return FirstLinkResult.Failed("mergeStaged failed: $outcome")
-        }
+        mergeStaged(pull, MergePolicy.LINK_REPLACE, onProgress)?.let { return it }
         // The server's records are the adopted state: seed verbatim, nothing captured, so
         // later local changes order after them (10 Use the server's library). An `auth` is
         // never seeded — only its protected reference and durable marker (10 Passwords).
@@ -414,10 +414,10 @@ class FirstLinkMerger(
         // `credentialOrigin` companion sits at the auth's exact complete clock seeds a
         // reference; an unpaired auth installs nothing.
         val account = db.syncStateDao().get()?.accountId ?: "local"
-        for (dto in pull.records) {
-            val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: continue
-            val rid = runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull()?.rid ?: continue
-            val incoming = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: continue
+        forEachStaged(pull) { dto, _ ->
+            val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: return@forEachStaged
+            val rid = runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull()?.rid ?: return@forEachStaged
+            val incoming = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: return@forEachStaged
             val auth =
                 if (coll == SyncCollection.PODCAST) {
                     val field = incoming.fields["auth"]
@@ -451,12 +451,12 @@ class FirstLinkMerger(
             )
         }
         adoptPulledState(pull.cursor, pull.maxClockPacked)
-        journalPendingSettings(pull.records)
+        journalPendingSettings(pull)
         effects.drainSettings()
         effects.drainPasswords()
         completeLink()
         discardStaging()
-        return FirstLinkResult.Completed(pull.records.size)
+        return FirstLinkResult.Completed(pull.size)
     }
 
     private suspend fun useDeviceEverywhere(
@@ -495,23 +495,15 @@ class FirstLinkMerger(
         pull: StagedPull,
         onProgress: (LinkPhase, Int, Int) -> Unit,
     ): FirstLinkResult.Failed? {
-        val staged = mapToStagingDirectory(pull, MergePolicy.LINK_HISTORY)
-        val hints = staged.parkHints
-        val outcome =
-            libraryMerger.mergeStaged(
-                stagingDir = staged.dir.toString(),
-                policy = MergePolicy.LINK_HISTORY,
-                onUnmatched = { podcastSyncId, identityKey -> park(podcastSyncId, identityKey, hints) },
-                progress = { done, total -> onProgress(LinkPhase.PREPARING, done, total) },
-            )
-        if (outcome !is ch.lkmc.neutrodyne.core.common.Outcome.Success<*>) {
-            return FirstLinkResult.Failed("mergeStaged failed: $outcome")
-        }
+        mergeStaged(pull, MergePolicy.LINK_HISTORY, onProgress)?.let { return it }
         // Only the episode records of podcasts this device has are folded into `sync_clock`:
         // every other server record is not applied (step 2). Its podcast, group, member and
         // Up next records are re-asserted from this device's rows in step 3, and its settings
         // and passwords never stage effects here, so no server value can land on this device.
-        mergeReceivedClocks(localEpisodeRecords(pull.records))
+        val local = db.podcastDao().allForExport().mapTo(HashSet()) { it.syncId }
+        mergeReceivedClocks(pull, only = SyncCollection.EPISODE) { id ->
+            (id as? RecordId.Episode)?.podcast?.value in local
+        }
         return null
     }
 
@@ -534,29 +526,30 @@ class FirstLinkMerger(
         db.withWriteTransaction {
             val correctedNow = correctedSeedNow()
             db.syncStateDao().withApplying {
-                for (episode in db.episodeDao().all()) {
-                    val podcast = db.podcastDao().byId(episode.podcastId) ?: continue
-                    val fields =
-                        episodeSeedFields(
-                            db.episodeStateDao().byEpisode(episode.id),
-                            db.positionDao().byEpisode(episode.id),
-                            nodeId,
-                        ) { seedTime(it, correctedNow) }
-                    if (fields.isEmpty()) continue
-                    val rid = podcast.syncId + episode.identityKey
-                    if (db.syncOutboxDao().rowsFor(coll.wire, listOf(rid)).isNotEmpty()) continue
-                    val stored = clockStore.get(coll.wire, rid)
-                    val confirmed = stored?.confirmed() ?: AcceptedSyncRecord(RecordState(coll), 0L)
-                    val base = stored ?: RawSyncRecord(RecordState(coll))
-                    clockStore.put(
-                        coll.wire,
-                        rid,
-                        base
-                            .copy(
-                                state = base.state.copy(fields = base.state.fields + fields),
-                            ).withConfirmed(confirmed),
-                    )
-                    seeds[episode.id] = fields.mapNotNull { (name, field) -> field.c?.let { name to it } }.toMap()
+                for (podcast in db.podcastDao().allForExport()) {
+                    for (episode in db.episodeDao().identities(podcast.id)) {
+                        val fields =
+                            episodeSeedFields(
+                                db.episodeStateDao().byEpisode(episode.id),
+                                db.positionDao().byEpisode(episode.id),
+                                nodeId,
+                            ) { seedTime(it, correctedNow) }
+                        if (fields.isEmpty()) continue
+                        val rid = podcast.syncId + episode.identityKey
+                        if (db.syncOutboxDao().rowsFor(coll.wire, listOf(rid)).isNotEmpty()) continue
+                        val stored = clockStore.get(coll.wire, rid)
+                        val confirmed = stored?.confirmed() ?: AcceptedSyncRecord(RecordState(coll), 0L)
+                        val base = stored ?: RawSyncRecord(RecordState(coll))
+                        clockStore.put(
+                            coll.wire,
+                            rid,
+                            base
+                                .copy(
+                                    state = base.state.copy(fields = base.state.fields + fields),
+                                ).withConfirmed(confirmed),
+                        )
+                        seeds[episode.id] = fields.mapNotNull { (name, field) -> field.c?.let { name to it } }.toMap()
+                    }
                 }
             }
         }
@@ -575,19 +568,6 @@ class FirstLinkMerger(
             val row =
                 db.syncClockDao().get(SyncCollection.EPISODE.wire, podcast.syncId + episode.identityKey) ?: continue
             captureOwnedFields(row, sends = { it in clocks }) { name, stamp -> clocks[name] == stamp }
-        }
-    }
-
-    /**
-     * The staged `episode` records whose podcast this device has (by `syncId`, after step 2's
-     * ID adoption): the listening history "Use this device's library everywhere" merges.
-     */
-    private suspend fun localEpisodeRecords(records: List<RecordDto>): List<RecordDto> {
-        val local = db.podcastDao().allForExport().mapTo(HashSet()) { it.syncId }
-        return records.filter { dto ->
-            if (dto.coll != SyncCollection.EPISODE.wire) return@filter false
-            val id = runCatching { RecordId.fromWire(SyncCollection.EPISODE, dto.id) }.getOrNull()
-            (id as? RecordId.Episode)?.podcast?.value in local
         }
     }
 
@@ -618,7 +598,8 @@ class FirstLinkMerger(
         fileSystem.createDirectories(cacheDir)
         fileSystem.deleteRecursively(stagingDirPath(deviceId), mustExist = false)
         fileSystem.delete(file, mustExist = false)
-        val records = ArrayList<RecordDto>()
+        var size = 0
+        val auths = HashMap<String, FieldValue>()
         var cursor: String? = null
         var maxClock = 0L
         var pages = 0
@@ -636,8 +617,9 @@ class FirstLinkMerger(
                 val stagedAuths = stageAuthCandidates(db, secrets, coordinator, page.records)
                 for (dto in page.records) {
                     maxClock = maxOf(maxClock, maxClockOf(dto))
-                    records += dto
+                    size++
                     val auth = stagedAuths[wirePodcastRid(dto)]
+                    if (auth != null) dto.fields["auth"]?.let { auths[auth.storeKey] = it }
                     sink
                         .writeUtf8(
                             SyncJson.encodeToString(
@@ -655,7 +637,7 @@ class FirstLinkMerger(
                 }
                 cursor = page.cursor
                 // The server's pages don't announce how many records follow.
-                onProgress(LinkPhase.DOWNLOADING, records.size, UNKNOWN_TOTAL)
+                onProgress(LinkPhase.DOWNLOADING, size, UNKNOWN_TOTAL)
                 if (!page.hasMore) {
                     complete = true
                     break
@@ -684,14 +666,18 @@ class FirstLinkMerger(
             fileSystem.delete(file, mustExist = false)
             throw IllegalStateException("the pull exceeded $MAX_PAGES pages before the server's last page")
         }
-        return StagedPull(records, cursor, maxClock)
+        return StagedPull(file, size, auths, cursor, maxClock)
     }
 
-    /** A complete staging file (end marker present) is reused; a partial one is re-pulled. */
+    /**
+     * A complete staging file (end marker present) is reused; a partial one is re-pulled. Every
+     * line is decoded here, so a damaged file is pulled again instead of failing each retry.
+     */
     private suspend fun readStagedPull(file: Path): StagedPull? {
         if (!fileSystem.exists(file)) return null
         try {
-            val records = ArrayList<RecordDto>()
+            var size = 0
+            val auths = HashMap<String, FieldValue>()
             var end: StagingEnd? = null
             fileSystem.source(file).buffer().use { source ->
                 while (true) {
@@ -702,14 +688,49 @@ class FirstLinkMerger(
                         end = decoded.end
                         break
                     }
-                    decoded.record?.let { records += rehydrateAuth(it, decoded) }
+                    if (decoded.record == null) continue
+                    size++
+                    if (decoded.authRef != null) stagedAuth(decoded)?.let { auths[decoded.authRef] = it }
                 }
             }
             val marker = end ?: return null
-            return StagedPull(records, marker.cursor, marker.maxClock)
+            return StagedPull(file, size, auths, marker.cursor, marker.maxClock)
         } catch (_: Exception) {
             return null
         }
+    }
+
+    /**
+     * Passes the staged records to [block] in the server's order, each with the byte offset of its
+     * line, and holds one at a time. [only] skips the other collections without decoding them.
+     */
+    private suspend fun forEachStaged(
+        pull: StagedPull,
+        only: SyncCollection? = null,
+        block: suspend (RecordDto, Long) -> Unit,
+    ) {
+        // The file is this class's own compact JSON, so the text of a wanted line contains this.
+        val marker = only?.let { "\"coll\":\"${it.wire}\"" }
+        fileSystem.source(pull.file).buffer().use { source ->
+            var next = 0L
+            while (true) {
+                val line = source.readUtf8Line() ?: break
+                val offset = next
+                next += line.utf8Size() + 1
+                if (line.isBlank() || (marker != null && marker !in line)) continue
+                val staged = SyncJson.decodeFromString<StagingLine>(line)
+                val record = staged.record ?: break
+                if (only != null && record.coll != only.wire) continue
+                val auth = staged.authRef?.let(pull.auths::get)
+                block(if (auth == null) record else record.copy(fields = record.fields + ("auth" to auth)), offset)
+            }
+        }
+    }
+
+    /** The record of the staging line that starts at [offset]. */
+    private fun FileHandle.stagedRecordAt(offset: Long): RecordDto {
+        val line = source(offset).buffer().use { checkNotNull(it.readUtf8Line()) { "the staging file was cut" } }
+        return checkNotNull(SyncJson.decodeFromString<StagingLine>(line).record) { "no record at $offset" }
     }
 
     /**
@@ -717,13 +738,10 @@ class FirstLinkMerger(
      * protected store at [StagingLine.authRef] is the durable copy; a lost snapshot drops the
      * field rather than resurrecting nothing — the feed is flagged by the normal projection.
      */
-    private suspend fun rehydrateAuth(
-        record: RecordDto,
-        line: StagingLine,
-    ): RecordDto {
-        val ref = line.authRef ?: return record
-        val clock = line.authClock ?: return record
-        val stored = suspendRunCatching { secrets.get(ref) }.getOrNull() ?: return record
+    private suspend fun stagedAuth(line: StagingLine): FieldValue? {
+        val ref = line.authRef ?: return null
+        val clock = line.authClock ?: return null
+        val stored = suspendRunCatching { secrets.get(ref) }.getOrNull() ?: return null
         val value =
             JsonObject(
                 buildMap {
@@ -731,14 +749,7 @@ class FirstLinkMerger(
                     put("p", JsonPrimitive(stored.secret.concatToString()))
                 },
             )
-        return record.copy(
-            fields =
-                record.fields + (
-                    "auth" to
-                        ch.lkmc.neutrodyne.sync.protocol.dto
-                            .FieldValue(value, clock)
-                ),
-        )
+        return FieldValue(value, clock)
     }
 
     private fun wirePodcastRid(dto: RecordDto): String? {
@@ -756,7 +767,8 @@ class FirstLinkMerger(
 
     private class StagedDirectory(
         val dir: Path,
-        val parkHints: Map<String, EpisodeParkHints>,
+        /** Where each mapped episode record starts in the staging file, by its `rid`. */
+        val episodeOffsets: MutableMap<String, Long>,
     )
 
     private suspend fun mapToStagingDirectory(
@@ -772,7 +784,7 @@ class FirstLinkMerger(
         val membersByGroup = LinkedHashMap<String, MutableList<MemberV1>>()
         val upNext = ArrayList<UpNextRefV1>()
         val settings = ArrayList<SettingValueV1>()
-        val parkHints = HashMap<String, EpisodeParkHints>()
+        val episodeOffsets = HashMap<String, Long>()
         var session: ch.lkmc.neutrodyne.feeds.backup.SessionV1? = null
         // The episodes stream straight into their entry, so a large account never holds
         // its history twice; the library's bounded lists accumulate.
@@ -783,24 +795,24 @@ class FirstLinkMerger(
             // Up-next or session record can precede its parent podcast; the child mappers
             // resolve the podcast through this map, and a local DB lookup cannot help on a
             // new device (10 Merge step 2).
-            for (dto in pull.records) {
-                val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: continue
-                if (coll != SyncCollection.PODCAST) continue
+            forEachStaged(pull, only = SyncCollection.PODCAST) { dto, _ ->
                 // "Use the server's library" treats a server tombstone as an item the server
                 // lacks: the Replace pre-step's local-only cleanup then removes the local row.
                 // Merge keeps the tombstone in the staging library (with its clock) so the
                 // First-link column can compare it with the local row's own stamp.
-                if (policy == MergePolicy.LINK_REPLACE && tombstoneAt(dto, coll) != null) continue
+                if (policy == MergePolicy.LINK_REPLACE && tombstoneAt(dto, SyncCollection.PODCAST) != null) {
+                    return@forEachStaged
+                }
                 mapPodcast(dto)?.let {
                     podcasts += it
                     keyByPodcastSyncId[it.syncId.orEmpty()] = it.key
                 }
             }
             // Second pass: the remaining collections, now that every podcast identity is known.
-            for (dto in pull.records) {
-                val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: continue
-                if (coll == SyncCollection.PODCAST) continue
-                if (policy == MergePolicy.LINK_REPLACE && tombstoneAt(dto, coll) != null) continue
+            forEachStaged(pull) { dto, offset ->
+                val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: return@forEachStaged
+                if (coll == SyncCollection.PODCAST) return@forEachStaged
+                if (policy == MergePolicy.LINK_REPLACE && tombstoneAt(dto, coll) != null) return@forEachStaged
                 when (coll) {
                     SyncCollection.GROUP -> {
                         mapGroup(dto)?.let { groupsByUuid[it.uuid] = it }
@@ -814,9 +826,9 @@ class FirstLinkMerger(
                     }
 
                     SyncCollection.EPISODE -> {
-                        mapEpisode(dto, keyByPodcastSyncId)?.let { (line, hints) ->
+                        mapEpisode(dto, keyByPodcastSyncId)?.let { (rid, line) ->
                             episodesSink.writeUtf8(codec.encodeEpisodeLine(line)).writeByte('\n'.code)
-                            hints?.let { parkHints["${it.podcastSyncId}|${line.k}"] = it }
+                            episodeOffsets[rid] = offset
                         }
                     }
 
@@ -872,7 +884,7 @@ class FirstLinkMerger(
             writeUtf8(codec.encodeSettings(SettingsV1(values = settings)))
         }
         fileSystem.write(dir / STAGING_META_ENTRY) { writeUtf8("""{"createdAt":$createdAt}""") }
-        return StagedDirectory(dir, parkHints)
+        return StagedDirectory(dir, episodeOffsets)
     }
 
     private fun mapPodcast(dto: RecordDto): PodcastV1? {
@@ -958,7 +970,7 @@ class FirstLinkMerger(
     private suspend fun mapEpisode(
         dto: RecordDto,
         keyByPodcastSyncId: Map<String, String>,
-    ): Pair<EpisodeLineV1, EpisodeParkHints?>? {
+    ): Pair<String, EpisodeLineV1>? {
         val id =
             runCatching { RecordId.fromWire(SyncCollection.EPISODE, dto.id) }.getOrNull() as? RecordId.Episode
                 ?: return null
@@ -999,15 +1011,7 @@ class FirstLinkMerger(
                 ts = fc.filterKeys { it != "pos" }.values.maxOrNull() ?: 0L,
                 fc = fc,
             )
-        val hints =
-            EpisodeParkHints(
-                podcastSyncId = id.podcast.value,
-                guid = record.match?.guid,
-                enclosureUrl = record.match?.enc?.let(UrlNormalizer::forIdentity),
-                externalMediaId = record.match?.ytId,
-                recordJson = SyncJson.encodeToString(RecordDto.serializer(), dto),
-            )
-        return line to hints
+        return id.rid to line
     }
 
     private suspend fun mapUpNext(
@@ -1174,16 +1178,17 @@ class FirstLinkMerger(
                         mapOf("in" to fieldBool(true, localTime(entry.addedAt), nodeId)),
                     )
                 }
-                for (episode in db.episodeDao().all()) {
-                    val podcast = db.podcastDao().byId(episode.podcastId) ?: continue
-                    val fields =
-                        episodeSeedFields(
-                            db.episodeStateDao().byEpisode(episode.id),
-                            db.positionDao().byEpisode(episode.id),
-                            nodeId,
-                        ) { localTime(it) }
-                    if (fields.isNotEmpty()) {
-                        writeSeed(SyncCollection.EPISODE, podcast.syncId + episode.identityKey, fields)
+                for (podcast in db.podcastDao().allForExport()) {
+                    for (episode in db.episodeDao().identities(podcast.id)) {
+                        val fields =
+                            episodeSeedFields(
+                                db.episodeStateDao().byEpisode(episode.id),
+                                db.positionDao().byEpisode(episode.id),
+                                nodeId,
+                            ) { localTime(it) }
+                        if (fields.isNotEmpty()) {
+                            writeSeed(SyncCollection.EPISODE, podcast.syncId + episode.identityKey, fields)
+                        }
                     }
                 }
             }
@@ -1238,16 +1243,23 @@ class FirstLinkMerger(
     /**
      * Merges every received record into `sync_clock` through the shared field merge: the
      * local seed stands in for the stored state, so server-won fields keep their received
-     * clocks and local-won fields keep the frozen local stamps (10 Merge step 4).
+     * clocks and local-won fields keep the frozen local stamps (10 Merge step 4). [only] and
+     * [takes] limit the pass to one collection and to the records it accepts.
      */
-    private suspend fun mergeReceivedClocks(records: List<RecordDto>) {
+    private suspend fun mergeReceivedClocks(
+        pull: StagedPull,
+        only: SyncCollection? = null,
+        takes: (RecordId) -> Boolean = { true },
+    ) {
         val account = db.syncStateDao().get()?.accountId ?: "local"
         db.withWriteTransaction {
             db.syncStateDao().withApplying {
-                for (dto in records) {
-                    val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: continue
-                    val rid = runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull()?.rid ?: continue
-                    val incoming = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: continue
+                forEachStaged(pull, only) { dto, _ ->
+                    val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: return@forEachStaged
+                    val id = runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull() ?: return@forEachStaged
+                    if (!takes(id)) return@forEachStaged
+                    val rid = id.rid
+                    val incoming = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: return@forEachStaged
                     val stored = clockStore.get(coll.wire, rid)
                     val merged = SyncRecordMerger.merge(stored?.state, null, incoming.withoutField("auth"))
                     // 10 Passwords: the staged snapshot is decided like a page's — the merge
@@ -1311,10 +1323,21 @@ class FirstLinkMerger(
      */
     private suspend fun captureLocalWinners(onProgress: (LinkPhase, Int, Int) -> Unit) {
         val nodeId = nodeId().value
-        val rows = db.syncClockDao().all()
-        for ((index, row) in rows.withIndex()) {
-            if (index % PREPARING_STEP == 0) onProgress(LinkPhase.PREPARING, index, rows.size)
-            captureOwnedFields(row) { _, stamp -> stamp.nodeId.value == nodeId }
+        val total = db.syncClockDao().count()
+        var done = 0
+        var after =
+            ch.lkmc.neutrodyne.core.database
+                .SyncClockKey("", "")
+        while (true) {
+            val rows = db.syncClockDao().rowsAfter(after.coll, after.rid, CLOCK_ROWS_PER_PAGE)
+            if (rows.isEmpty()) return
+            for (row in rows) {
+                if (done++ % PREPARING_STEP == 0) onProgress(LinkPhase.PREPARING, done - 1, total)
+                captureOwnedFields(row) { _, stamp -> stamp.nodeId.value == nodeId }
+            }
+            after =
+                ch.lkmc.neutrodyne.core.database
+                    .SyncClockKey(rows.last().coll, rows.last().rid)
         }
     }
 
@@ -1368,20 +1391,15 @@ class FirstLinkMerger(
     }
 
     /** Journals each synced setting the server has as a durable effect (10 Durable apply effects). */
-    private suspend fun journalPendingSettings(records: List<RecordDto>) {
+    private suspend fun journalPendingSettings(pull: StagedPull) {
         db.withWriteTransaction {
             db.syncStateDao().withApplying {
-                for (dto in records) {
-                    if (runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() !=
-                        SyncCollection.SETTING
-                    ) {
-                        continue
-                    }
+                forEachStaged(pull, only = SyncCollection.SETTING) { dto, _ ->
                     val key =
                         AllSettingKeys.list.firstOrNull { it.name == (dto.id as? JsonPrimitive)?.contentOrNull }
-                            ?: continue
-                    val value = dto.fields["v"]?.v ?: continue
-                    val record = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: continue
+                            ?: return@forEachStaged
+                    val value = dto.fields["v"]?.v ?: return@forEachStaged
+                    val record = runCatching { ProtocolValidation.record(dto) }.getOrNull() ?: return@forEachStaged
                     val stored = clockStore.get(SyncCollection.SETTING.wire, key.name)
                     clockStore.put(
                         SyncCollection.SETTING.wire,
@@ -1404,20 +1422,17 @@ class FirstLinkMerger(
     private suspend fun park(
         podcastSyncId: String,
         identityKey: String,
-        hints: Map<String, EpisodeParkHints>,
+        record: RecordDto,
     ) {
-        val hint = hints["$podcastSyncId|$identityKey"]
-        // A resumed merge re-runs the same unmatched lines: park each record once.
-        if (db.syncParkedDao().forPodcast(podcastSyncId).any { it.identityKey == identityKey }) return
         db
             .syncParkedDao()
             .park(
                 ch.lkmc.neutrodyne.core.database.SyncParkedEntity(
                     podcastSyncId = podcastSyncId,
                     identityKey = identityKey,
-                    guid = hint?.guid,
-                    enclosureKey = hint?.enclosureUrl,
-                    record = hint?.recordJson ?: "{}",
+                    guid = record.match?.guid,
+                    enclosureKey = record.match?.enc?.let(UrlNormalizer::forIdentity),
+                    record = SyncJson.encodeToString(RecordDto.serializer(), record),
                     receivedAt = clock.now(),
                 ),
             )
@@ -1714,6 +1729,7 @@ class FirstLinkMerger(
 
         const val MAX_PAGES = 10_000
         const val REASSERT_KEYS_PER_PAGE = 128
+        const val CLOCK_ROWS_PER_PAGE = 500
         const val MAX_PUSH_ROUNDS = 100
         const val UNKNOWN_TOTAL = 0
         const val PREPARING_STEP = 100

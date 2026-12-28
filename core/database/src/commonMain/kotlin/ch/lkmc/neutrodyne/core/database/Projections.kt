@@ -144,6 +144,12 @@ data class LibraryTileRow(
     val unplayedCount: Int,
 )
 
+/** An episode's row ID and its identity key within the podcast. */
+data class EpisodeIdentity(
+    val id: Long,
+    val identityKey: String,
+)
+
 /** The `IngestDao.existing` row 03 builds its in-memory identity maps from (02 Ingestion support). */
 data class ExistingEpisodeKey(
     // Compared field-by-field by the ingest diff (pass-2 guards). Do not compare whole

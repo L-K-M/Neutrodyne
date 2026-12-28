@@ -1374,6 +1374,15 @@ stateDiagram-v2
 5. Capture only fields the server lacks or the local side won, using the frozen `onApplied` inputs and their pre-merge timestamps: podcast presence from `subscribedAt`, user fields/overrides from their local change time, groups from `updatedAt`, members/Up next from `addedAt`, episodes from state/position timestamps and the session from `play_session.updatedAt`. `captureAt` takes the literal value too. Server-won fields are never re-stamped. Server-only Up next items appended in step 3 get fresh order keys/clocks for the deliberately merged order; settings the account lacked use literal `v` captures at now. Write `linkedAt` in the completing transaction.
 6. Push in rounds of 1,000; the server's field merge keeps whichever side is newer.
 
+**Implementation note (2026-12-29, large accounts).** Step 1's staging
+file is now the only copy of the pulled records. They were also kept in
+memory, and a phone-sized heap ran out while linking to an account with
+100,000 records. `FirstLinkMerger` reads the file once per step and
+holds one record at a time; for the parked records it keeps the byte
+offset of each episode's line. The capture pass reads `sync_clock` in
+pages, and the seeds read one podcast's episodes at a time.
+`FirstLinkScaleTest` links 100,000 records in a 128 MB heap.
+
 **Implementation note (2026-11-04, MS2).** The base branch has no
 `LibraryMerger` implementation (05's `RestoreMerger` refuses the `LINK_*`
 policies), so `FirstLinkMerger` seeds this device's rows into `sync_clock`

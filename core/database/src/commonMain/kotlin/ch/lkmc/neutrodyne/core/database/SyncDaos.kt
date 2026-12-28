@@ -516,7 +516,7 @@ abstract class SyncClockDao(
     abstract suspend fun allIn(coll: String): List<SyncClockEntity>
 
     @Query(
-        "SELECT coll, rid FROM sync_clock WHERE coll > :coll OR (coll = :coll AND rid > :rid)" +
+        "SELECT coll, rid FROM sync_clock WHERE (coll, rid) > (:coll, :rid)" +
             " ORDER BY coll, rid LIMIT :limit",
     )
     abstract suspend fun keysAfter(
@@ -524,6 +524,17 @@ abstract class SyncClockDao(
         rid: String,
         limit: Int,
     ): List<SyncClockKey>
+
+    /** The next page of whole rows after a key: a full pass that holds one page at a time. */
+    @Query(
+        "SELECT * FROM sync_clock WHERE (coll, rid) > (:coll, :rid)" +
+            " ORDER BY coll, rid LIMIT :limit",
+    )
+    abstract suspend fun rowsAfter(
+        coll: String,
+        rid: String,
+        limit: Int,
+    ): List<SyncClockEntity>
 
     @Query("SELECT COUNT(*) FROM sync_clock")
     abstract suspend fun count(): Int
@@ -569,9 +580,33 @@ interface SyncParkedDao {
     @Query("SELECT * FROM sync_parked WHERE podcastSyncId = :podcastSyncId")
     suspend fun forPodcast(podcastSyncId: String): List<SyncParkedEntity>
 
-    /** 10's start-up recovery: every row, ordered for a deterministic retry pass. */
     @Query("SELECT * FROM sync_parked ORDER BY podcastSyncId, identityKey, id")
     suspend fun all(): List<SyncParkedEntity>
+
+    /** What is parked, without the records: a new device can park its whole listening history. */
+    @Query("SELECT id, podcastSyncId, identityKey FROM sync_parked")
+    suspend fun keys(): List<SyncParkedKey>
+
+    /** [keys] of one podcast. */
+    @Query("SELECT id, podcastSyncId, identityKey FROM sync_parked WHERE podcastSyncId = :podcastSyncId")
+    suspend fun keysOf(podcastSyncId: String): List<SyncParkedKey>
+
+    /** The rows of one identity in every podcast: 10 releases a group's parked members with it. */
+    @Query("SELECT * FROM sync_parked WHERE identityKey = :identityKey ORDER BY id")
+    suspend fun withIdentityKey(identityKey: String): List<SyncParkedEntity>
+
+    /**
+     * 10's start-up recovery: the podcasts with parked rows, except those that still wait for
+     * their first fetch and have stubs at most. Their rows, on a new device the whole listening
+     * history, have nothing to match before the first ingest, and that releases them itself.
+     */
+    @Query(
+        "SELECT p.syncId FROM podcast p" +
+            " WHERE EXISTS (SELECT 1 FROM sync_parked s WHERE s.podcastSyncId = p.syncId)" +
+            " AND (p.lastAttemptAt IS NOT NULL" +
+            " OR EXISTS (SELECT 1 FROM episode e WHERE e.podcastId = p.id AND e.inFeed = 1)) ORDER BY p.id",
+    )
+    suspend fun podcastsToRetry(): List<String>
 
     @Query("SELECT id FROM sync_parked WHERE id > :after ORDER BY id LIMIT :limit")
     suspend fun idsAfter(

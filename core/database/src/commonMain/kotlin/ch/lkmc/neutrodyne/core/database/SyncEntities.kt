@@ -101,6 +101,13 @@ data class SyncParkedEntity(
     val receivedAt: Long,
 )
 
+/** The identity of one `sync_parked` row without its record. */
+data class SyncParkedKey(
+    val id: Long,
+    val podcastSyncId: String,
+    val identityKey: String,
+)
+
 /**
  * `sync_held`: removals staged or held by 10's mass-change guard, and removals deferred while the
  * affected podcast plays (02). A handful of rows at most.

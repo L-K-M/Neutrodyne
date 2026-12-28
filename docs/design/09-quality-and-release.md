@@ -194,6 +194,8 @@ internal fun Project.configureNeutrodyneTestTasks() {
 }
 ```
 
+Implementation note (2026-12-29): the same task runs the scale tests that prove a memory bound, `SnapshotScaleTest` in `:core:data` ([05 Testing](05-groups-opml-backup.md#testing)) and `FirstLinkScaleTest` in `:sync:impl` ([10 Merge](10-sync.md#merge)); the checked-in owner map and filter list both.
+
 2026-10-06, S12: the checked-in `configureNeutrodyneTestTasks` also passes Robolectric's required JDK-21 module flags on every `Test` task — `--add-opens` for `java.base`'s internals plus `--add-exports java.base/jdk.internal.access=ALL-UNNAMED`; without them every host test dies with `IllegalAccessException` (Robolectric's instrumented classes reach into `SharedSecrets`). Harmless for non-Robolectric tasks and cheaper than a per-module opt-in.
 
 ```kotlin
@@ -2450,7 +2452,7 @@ Settings › Privacy page content (09, both apps): crash-reports switch; "What N
 | Name | Kind | Location |
 |---|---|---|
 | `configureNeutrodyneTestTasks()`, `configureAndroidTesting()`, `configureManagedDevices()`, `disableEmptyDeviceTests()` | build-logic functions | `build-logic/convention` |
-| Tasks `mutationTest` (`:feeds:jvm`, `:youtube:api`, `:sync:protocol`), `generatePseudoLocales` (build-logic, test and debug compilations only), `checkTranslations` (specified here; registered by 01's `neutrodyne.quality`) | Gradle tasks | build-logic, modules |
+| Tasks `mutationTest` (`:core:data`, `:feeds:jvm`, `:youtube:api`, `:sync:impl`, `:sync:protocol`), `generatePseudoLocales` (build-logic, test and debug compilations only), `checkTranslations` (specified here; registered by 01's `neutrodyne.quality`) | Gradle tasks | build-logic, modules |
 | Gradle properties `updateGoldens`, `screenshotTier`, `mutationIterations`, `syncSeeds`, `crossDevice`, `testBuildType` (`debug` or `release`), `neutrodyne.testScope`, `neutrodyne.abiSplits` (also passed by every job that inspects published APKs), `pseudoLocales` (only if the fallback of [Pseudo-locales and RTL](#pseudo-locales-and-rtl) is needed); instrumentation arguments `ytxReplay` and the `ReleaseSmoke` annotation filter | build switches | — |
 | System properties `neutrodyne.updateGoldens`, `neutrodyne.moduleDir`, `neutrodyne.rootDir`, `neutrodyne.screenshotTier`, `neutrodyne.mutationIterations`, `neutrodyne.syncSeeds` | test configuration | — |
 | System property `neutrodyne.instrumentedTest` (set only by `NeutrodyneTestRunner`; `installAcra`'s call site and 01's `DebugToolsInitializer` read it) | inert test hook | `:app` process |
