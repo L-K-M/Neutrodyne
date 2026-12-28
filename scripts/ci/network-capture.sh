@@ -140,7 +140,7 @@ run_android() {
 
     local pcap="$work/android.pcap"
     "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-        -gpu swiftshader_indirect -tcpdump "$pcap" >"$work/emulator.log" 2>&1 &
+        -tcpdump "$pcap" >"$work/emulator.log" 2>&1 &
     pids+=("$!")
     child_names+=("Android emulator")
     "$adb" wait-for-device

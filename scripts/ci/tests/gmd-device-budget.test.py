@@ -429,6 +429,67 @@ class GmdDeviceBudgetTest(unittest.TestCase):
             self.assertIn("device stderr evidence", log)
             self.assertNotIn("stale stop file", result.stderr)
 
+    def test_downloads_scope_uses_the_alternate_software_renderer(self):
+        arguments = self._run_scope("downloads")
+        renderers = [arg for arg in arguments if arg.startswith(f"-P{GPU_PROPERTY}=")]
+        self.assertEqual(renderers, [f"-P{GPU_PROPERTY}=lavapipe"], "Do not restore the crashing legacy renderer")
+
+    def test_no_actionable_swiftshader_indirect_in_ci_workflows_or_scripts(self):
+        """swiftshader_indirect aborts surfaceflinger on hosted runners (nightly
+        2026-10-08: 4-12 aborts in 3 min). It may appear in comments explaining
+        the switch, but never in an executable Gradle property, emulator-options
+        flag, or shell script invocation."""
+        import re as _re
+        actionable = _re.compile(
+            r"(emulator\.gpu=swiftshader_indirect|-gpu\s+swiftshader_indirect)"
+        )
+        targets = [
+            *sorted((ROOT / ".github/workflows").glob("*.yml")),
+            ROOT / "scripts/ci/system-tests.sh",
+            ROOT / "scripts/ci/network-capture.sh",
+        ]
+        for path in targets:
+            for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                self.assertIsNone(
+                    actionable.search(line),
+                    f"{path.relative_to(ROOT)}:{lineno}: swiftshader_indirect must not be used: {stripped}",
+                )
+
+    def test_benchmark_jobs_use_the_alternate_software_renderer(self):
+        source = WORKFLOW.read_text()
+        for job_name, next_job in (
+            ("benchmark-dryrun:", "bmgr-download-exclusion:"),
+            ("benchmark:", "baseline-profile:"),
+        ):
+            with self.subTest(job=job_name):
+                body = source.split(f"  {job_name}\n", 1)[1].split(f"\n  {next_job}", 1)[0]
+                self.assertIn(
+                    f"-P{GPU_PROPERTY}=lavapipe",
+                    body,
+                    f"{job_name} must pin the lavapipe renderer",
+                )
+                self.assertNotIn("swiftshader_indirect", body)
+
+    def test_release_build_smoke_uses_the_alternate_software_renderer(self):
+        source = WORKFLOW.read_text()
+        body = source.split("  release-build-smoke:\n", 1)[1].split("\n  first-launch-restore:", 1)[0]
+        self.assertIn(f"-P{GPU_PROPERTY}=lavapipe", body)
+        self.assertNotIn("swiftshader_indirect", body)
+
+    def test_first_launch_restore_uses_the_alternate_software_renderer(self):
+        source = WORKFLOW.read_text()
+        body = source.split("  first-launch-restore:\n", 1)[1].split("\n  bmgr:", 1)[0]
+        self.assertIn(f"-P{GPU_PROPERTY}=lavapipe", body)
+        self.assertNotIn("swiftshader_indirect", body)
+
+    def test_system_tests_script_uses_the_alternate_software_renderer(self):
+        script = (ROOT / "scripts/ci/system-tests.sh").read_text()
+        self.assertIn(f"-P{GPU_PROPERTY}=lavapipe", script)
+        self.assertNotIn("swiftshader_indirect", script)
+
     def test_gradle_worker_limit_does_not_replace_device_limit(self):
         with self.assertRaises(AssertionError):
             self._assert_device_budget(["--max-workers=1"])

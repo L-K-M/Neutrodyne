@@ -56,7 +56,7 @@ trap cleanup EXIT
   -Pkotlin.incremental=false -Pkotlin.compiler.execution.strategy=in-process \
   -Pneutrodyne.systemTests=true -Pneutrodyne.testScope=nightly \
   -Pandroid.testInstrumentationRunnerArguments.class="ch.lkmc.neutrodyne.benchmark.$class" \
-  -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect \
+  -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe \
   ":benchmark:$task" --rerun
 # Use the whole root: AGP may add shard/device subdirectories, but the checker
 # still requires the exact variant/device pair.

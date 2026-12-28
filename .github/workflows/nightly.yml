@@ -146,7 +146,7 @@ jobs:
             ./gradlew --info "${GMD_LIMITS[@]}" nightlyGroupDebugAndroidTest \
               -Pneutrodyne.testScope=nightly \
               -Pandroid.testInstrumentationRunnerArguments.class=ch.lkmc.neutrodyne.DownloadJourneyTest \
-              -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+              -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
           elif [ "${{ inputs.scope }}" = "playback-class" ]; then
             # Diagnostic reproduction leg: a nonzero, explicit selection on api36 only.
             test -n "$PLAYBACK_CLASSES" || { echo "::error::scope=playback-class needs the classes input"; exit 1; }
@@ -520,7 +520,7 @@ jobs:
           sha256sum "$RELEASE_ABI_TARGET_APK" > "$RELEASE_ABI_TARGET_SHA"
       # Preserve GMD boot and renderer details when SystemUI stalls.
       - name: api36 release smoke
-        run: ./gradlew --info -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.annotation=ch.lkmc.neutrodyne.core.testing.ReleaseSmoke -Pandroid.testInstrumentationRunnerArguments.ytxReplay=true api36ReleaseAndroidTest
+        run: ./gradlew --info -PtestBuildType=release -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe -Pandroid.testInstrumentationRunnerArguments.annotation=ch.lkmc.neutrodyne.core.testing.ReleaseSmoke -Pandroid.testInstrumentationRunnerArguments.ytxReplay=true api36ReleaseAndroidTest
       - name: Require unchanged published target APK
         run: |
           sha256sum "$RELEASE_ABI_TARGET_APK"
@@ -606,7 +606,7 @@ jobs:
             -Pneutrodyne.testScope=nightly \
             -Pandroid.testInstrumentationRunnerArguments.class=ch.lkmc.neutrodyne.FirstLaunchRestoreDeviceTest \
             -Pandroid.testInstrumentationRunnerArguments.firstLaunchSeed=restore \
-            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+            -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
       - name: Verify first-launch restore executed on both APIs
         run: |
           python3 scripts/ci/check-first-launch-restore-results.py \
@@ -1421,7 +1421,7 @@ jobs:
           ram-size: 4096M
           emulator-boot-timeout: 300
           disable-animations: false
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none
           script: python3 scripts/ci/bmgr-api29-probe.py probe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -1472,7 +1472,7 @@ jobs:
           ram-size: 4096M
           emulator-boot-timeout: 300
           disable-animations: false
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none
           script: python3 scripts/ci/bmgr-api29-probe.py probe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -1514,6 +1514,7 @@ jobs:
           ./gradlew :benchmark:bench34BenchmarkReleaseAndroidTest
           --max-workers=1
           -Pandroid.experimental.testOptions.managedDevices.maxConcurrentDevices=1
+          -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
           -Pandroid.testInstrumentationRunnerArguments.class=ch.lkmc.neutrodyne.benchmark.Journeys
           -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.dryRunMode.enable=true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1567,6 +1568,7 @@ jobs:
           ./gradlew :benchmark:bench34BenchmarkReleaseAndroidTest
           --max-workers=1
           -Pandroid.experimental.testOptions.managedDevices.maxConcurrentDevices=1
+          -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
           -Pandroid.testInstrumentationRunnerArguments.class=ch.lkmc.neutrodyne.benchmark.GatedBenchmarks
           -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR
       - name: Require complete benchmark evidence
@@ -1990,7 +1992,7 @@ jobs:
           api-level: ${{ matrix.api }}
           target: default
           arch: x86_64
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim
           script: |
             adb install $(find app/build/outputs/apk/release -name '*x86_64*release.apk' -print -quit)
             adb install -t app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
