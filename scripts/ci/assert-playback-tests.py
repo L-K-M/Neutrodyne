@@ -29,7 +29,7 @@ VIDEO_CASES = {
 CAR_CASES = {
     "legacyBrowserListsFourRootsAndQueuedGroupTapKeepsGroupContext",
     "legacyAssistantSearchStartsExactGroupWithoutExplicitIndexOrTime",
-    "legacyHardwareSkipUsesIntervalsAndEpisodeModeAdvances",
+    "legacyHardwareSkipIgnoresStoredEpisodeMode",
 }
 TIMER = "screenOffListeningTimerExpiresAndRestoresVolume"
 EMBEDDED = "embeddedId3NeroAndQuickTimeChaptersReachSession"

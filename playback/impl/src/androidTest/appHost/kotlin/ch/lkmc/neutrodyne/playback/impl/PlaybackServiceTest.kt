@@ -175,9 +175,17 @@ class PlaybackServiceTest {
             withContext(Dispatchers.Main) { graph.playbackController.seekTo(8_000) }
             await { snapshotPosition() >= 8_000 }
             withContext(Dispatchers.Main) { graph.playbackController.skipToNext() }
+            // The bridge publishes nowPlaying before the async session commit lands;
+            // await the durable state, not just the in-memory one.
             await {
-                nowId() == ids[1] && graph.playbackStateSource.nowPlaying.value
-                    ?.isPlaying == true
+                nowId() == ids[1] &&
+                    graph.playbackStateSource.nowPlaying.value
+                        ?.isPlaying == true &&
+                    graph
+                        .playSessionStore()
+                        .virtualQueue(0)
+                        .current
+                        ?.episodeId == ids[1]
             }
             val saved =
                 graph.databaseOpener
@@ -186,14 +194,6 @@ class PlaybackServiceTest {
                     .byEpisode(ids.first())
             assertNotNull("outgoing position is durable before arrival", saved)
             assertTrue(checkNotNull(saved).positionMs >= 8_000)
-            assertEquals(
-                ids[1],
-                graph
-                    .playSessionStore()
-                    .virtualQueue(0)
-                    .current
-                    ?.episodeId,
-            )
             assertTrue(
                 graph
                     .playSessionStore()
