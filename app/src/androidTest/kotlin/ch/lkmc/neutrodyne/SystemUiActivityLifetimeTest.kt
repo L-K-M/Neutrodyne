@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Unlicense
 package ch.lkmc.neutrodyne
 
+import android.os.StrictMode
 import android.os.SystemClock
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,6 +20,21 @@ import java.lang.ref.WeakReference
 @RunWith(AndroidJUnit4::class)
 class SystemUiActivityLifetimeTest {
     @get:Rule val compose = createEmptyComposeRule()
+    private lateinit var vmPolicy: StrictMode.VmPolicy
+
+    @Before
+    fun allowActivityRecreation() {
+        vmPolicy = StrictMode.getVmPolicy()
+        // This test deliberately keeps destroyed activities alive long enough to prove the
+        // system-UI observers release them. StrictMode's activity-leak death would kill the
+        // process at the first recreation, before the reachability assertion can run.
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.LAX)
+    }
+
+    @After
+    fun restoreVmPolicy() {
+        StrictMode.setVmPolicy(vmPolicy)
+    }
 
     @Test fun systemUiObserversReleaseRecreatedActivities() {
         val destroyed = captureRecreatedActivities()
@@ -45,7 +63,7 @@ class SystemUiActivityLifetimeTest {
             repeat(3) {
                 compose.waitUntil(10_000) {
                     compose
-                        .onAllNodes(hasTestTag("nav_feeds"))
+                        .onAllNodes(hasTestTag("radio_home"))
                         .fetchSemanticsNodes(atLeastOneRootRequired = false)
                         .isNotEmpty()
                 }

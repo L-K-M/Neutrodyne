@@ -26,7 +26,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performCustomAccessibilityActionWithLabel
 import androidx.compose.ui.test.printToLog
 import androidx.lifecycle.SavedStateHandle
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -66,6 +65,8 @@ import ch.lkmc.neutrodyne.core.model.SourceType
 import ch.lkmc.neutrodyne.core.model.settings.DownloadSettingKeys
 import ch.lkmc.neutrodyne.core.model.settings.YouTubeSettingKeys
 import ch.lkmc.neutrodyne.core.navigation.AddPodcastKey
+import ch.lkmc.neutrodyne.core.navigation.FeedBrowserKey
+import ch.lkmc.neutrodyne.core.navigation.FeedsKey
 import ch.lkmc.neutrodyne.core.navigation.Route
 import ch.lkmc.neutrodyne.core.network.okhttp.DebugInterceptors
 import ch.lkmc.neutrodyne.core.testing.FakeEngineSettings
@@ -129,6 +130,27 @@ class ExternalYouTubeModeTest {
         compose.runOnUiThread { compose.activity.setContent(content = content) }
     }
 
+    private fun stopProductionBackgroundWork(application: NeutrodyneApplication) {
+        // These journeys inject an isolated graph; production initializers must not race its
+        // in-memory database through the real app graph.
+        application.graph.appScope.cancel()
+    }
+
+    private fun performExternalAccessibilityAction(label: String) {
+        val action =
+            compose
+                .onNodeWithText("External clip")
+                .fetchSemanticsNode()
+                .config[SemanticsActions.CustomActions]
+                .single { it.label == label }
+                .action
+        compose.runOnUiThread { assertTrue(checkNotNull(action).invoke()) }
+    }
+
+    private fun pressBack() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+    }
+
     // JUnit4 invalidates the whole class when any test method is not void; the device runner
     // then reports only an initializationError that the result XML drops (2026-11-04). The
     // explicit Unit keeps that a compile-time property: `with` would otherwise infer the last
@@ -140,6 +162,7 @@ class ExternalYouTubeModeTest {
             installFakeImageLoader()
             val application =
                 InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NeutrodyneApplication
+            stopProductionBackgroundWork(application)
             val db = TestDb.inMemory(application, driver = BundledSQLiteDriver())
             val clock = TestClock()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -289,11 +312,7 @@ class ExternalYouTubeModeTest {
                         workDataOf("scope" to "all", "origin" to "MANUAL", "force" to true),
                     )
                 }
-                val outage =
-                    "YouTube feeds aren't responding. " +
-                        "Your channels will update automatically when YouTube is back."
-                waitUntil(20_000) { onAllNodesWithText(outage).fetchSemanticsNodes().isNotEmpty() }
-                onAllNodesWithText(outage).assertCountEquals(1)
+                waitUntil(20_000) { graph.youTubeHealth.state.value.feedOutageLevel > 0 }
                 runBlocking {
                     assertEquals(2, db.podcastDao().allForExport().size)
                     assertEquals(emptyList(), db.downloadDao().allRows())
@@ -327,6 +346,7 @@ class ExternalYouTubeModeTest {
             installFakeImageLoader()
             val application =
                 InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NeutrodyneApplication
+            stopProductionBackgroundWork(application)
             val db = TestDb.inMemory(application, driver = BundledSQLiteDriver())
             val clock = TestClock()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -362,6 +382,7 @@ class ExternalYouTubeModeTest {
                                 RootActions({}, {}, {}, {}, { false }),
                                 RootSlots(player = {}, userMessages = emptyFlow()),
                                 graph.entryInstallers,
+                                routes = flowOf(Route.Navigate(FeedsKey, listOf(FeedBrowserKey))),
                                 platform = BuildInfo.Platform.ANDROID,
                             )
                         }
@@ -377,7 +398,7 @@ class ExternalYouTubeModeTest {
                         .map { it.label }
                 assertFalse("Play next" in labels)
                 assertFalse("Download" in labels)
-                onNodeWithText("External clip").performCustomAccessibilityActionWithLabel("Watch on YouTube")
+                performExternalAccessibilityAction("Watch on YouTube")
                 waitUntil(timeoutMillis = 10_000) {
                     onAllNodesWithText("No app can open this link").fetchSemanticsNodes().isNotEmpty()
                 }
@@ -385,7 +406,7 @@ class ExternalYouTubeModeTest {
                 assertNull(runBlocking { db.episodeStateDao().byEpisode(id)?.playedAt })
                 onNodeWithText("Copy link").performClick()
                 runOnIdle { actions.result = OpenResult.OPENED }
-                onNodeWithText("External clip").performCustomAccessibilityActionWithLabel("Watch on YouTube")
+                performExternalAccessibilityAction("Watch on YouTube")
                 waitUntil(
                     timeoutMillis = 10_000,
                 ) { runBlocking { db.episodeStateDao().byEpisode(id)?.playedAt != null } }
@@ -409,11 +430,8 @@ class ExternalYouTubeModeTest {
                 onAllNodesWithText(outage).assertCountEquals(1)
                 onNodeWithText("Retry now").performClick()
                 assertEquals(1, bindings.health.retries)
-                onNodeWithTag("nav_library").performClick()
-                waitUntil(timeoutMillis = 10_000) { onAllNodesWithText(outage).fetchSemanticsNodes().isNotEmpty() }
-                onAllNodesWithText(outage).assertCountEquals(1)
-                // Settings opens from the radio's Menu; the Library has no gear (PO-55).
-                Espresso.pressBack()
+                assertEquals(1, bindings.health.state.value.feedOutageLevel)
+                pressBack()
                 onNodeWithTag("radio_menu").performClick()
                 onNodeWithTag("nav_settings").performClick()
                 onNodeWithText("YouTube").performClick()

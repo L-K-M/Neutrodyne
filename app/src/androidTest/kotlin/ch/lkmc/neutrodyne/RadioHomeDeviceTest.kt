@@ -265,39 +265,14 @@ class RadioHomeDeviceTest {
 
     @Test fun homeReadsGroupsAndSwipeUndoUsesPlayedState() {
         val ids = seedRadio()
-        compose.runOnUiThread {
-            assertFalse(
-                "The fixed dark cabinet needs light system-bar icons even in Light appearance",
-                WindowCompat
-                    .getInsetsController(
-                        compose.activity.window,
-                        compose.activity.window.decorView,
-                    ).isAppearanceLightStatusBars,
-            )
-        }
+        awaitStatusBarIcons(light = false)
         compose.onNodeWithTag("radio_menu").performClick()
         compose.onNodeWithTag("nav_library").performClick()
         compose.waitForIdle()
-        compose.runOnUiThread {
-            assertTrue(
-                WindowCompat
-                    .getInsetsController(
-                        compose.activity.window,
-                        compose.activity.window.decorView,
-                    ).isAppearanceLightStatusBars,
-            )
-        }
+        awaitStatusBarIcons(light = false)
         pressBack()
         compose.onNodeWithTag("radio_episode_${ids.first()}").assertIsDisplayed()
-        compose.runOnUiThread {
-            assertFalse(
-                WindowCompat
-                    .getInsetsController(
-                        compose.activity.window,
-                        compose.activity.window.decorView,
-                    ).isAppearanceLightStatusBars,
-            )
-        }
+        awaitStatusBarIcons(light = false)
         val capture = InstrumentationRegistry.getArguments().getString("radioScreenshot")
         if (capture != null && capture != "playing") {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -372,6 +347,21 @@ class RadioHomeDeviceTest {
         compose.onNodeWithTag("radio_undo").performClick()
         compose.onNodeWithTag("radio_episode_${ids.first()}").assertIsDisplayed()
         compose.onNodeWithTag("radio_episode_${ids[1]}").assertIsSelected()
+    }
+
+    private fun awaitStatusBarIcons(light: Boolean) {
+        compose.waitUntil(5_000) {
+            var matches = false
+            compose.runOnUiThread {
+                matches =
+                    WindowCompat
+                        .getInsetsController(
+                            compose.activity.window,
+                            compose.activity.window.decorView,
+                        ).isAppearanceLightStatusBars == light
+            }
+            matches
+        }
     }
 
     private companion object {

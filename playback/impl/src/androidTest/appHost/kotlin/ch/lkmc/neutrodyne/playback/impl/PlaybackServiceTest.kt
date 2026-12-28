@@ -64,9 +64,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okio.Buffer
+import okio.BufferedSink
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -711,7 +713,7 @@ class PlaybackServiceTest {
             instrumentation.context.assets
                 .open("media/$asset")
                 .use { it.readBytes() }
-        val body = Buffer().apply { repeat(repeats) { write(frame) } }.readByteArray()
+        val body = Buffer().apply { repeat(repeats) { write(frame) } }.snapshot()
         server.dispatcher =
             object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -730,10 +732,17 @@ class PlaybackServiceTest {
                             if (offset >
                                 0
                             ) {
-                                addHeader("Content-Range", "bytes $offset-${body.lastIndex}/${body.size}")
+                                addHeader("Content-Range", "bytes $offset-${body.size - 1}/${body.size}")
                             }
-                        }.body(Buffer().write(body, offset, body.size - offset))
-                        .throttleBody(32_768, 1, TimeUnit.SECONDS)
+                        }.body(
+                            object : MockResponseBody {
+                                override val contentLength = body.size.toLong() - offset
+
+                                override fun writeTo(sink: BufferedSink) {
+                                    sink.write(body, offset, body.size - offset)
+                                }
+                            },
+                        ).throttleBody(32_768, 1, TimeUnit.SECONDS)
                         .build()
                 }
             }
