@@ -1307,7 +1307,7 @@ class FirstLinkMerger(
      * local-won fields and every field of a record the server lacks — is captured at its own
      * timestamp, the played pair as one literal. Fields the server won carry the server's
      * origin node and are never re-stamped; a minimum or maximum is decided by value instead.
-     * Records with pending outbox rows are left alone.
+     * Fields with pending outbox rows are left alone.
      */
     private suspend fun captureLocalWinners(onProgress: (LinkPhase, Int, Int) -> Unit) {
         val nodeId = nodeId().value
@@ -1323,7 +1323,7 @@ class FirstLinkMerger(
      * clock's time with its literal value, the played pair as one literal. [ownsClock] decides an
      * LWW field by its merged clock. A minimum or maximum keeps the newer clock whichever value
      * wins, so a local winner there is a value the server has not confirmed. [sends] limits both
-     * to the fields this pass may send. A record with pending outbox rows is left alone.
+     * to the fields this pass may send. A field with a pending outbox row is left to that row.
      */
     private suspend fun captureOwnedFields(
         row: ch.lkmc.neutrodyne.core.database.SyncClockEntity,
@@ -1331,7 +1331,8 @@ class FirstLinkMerger(
         ownsClock: (String, Hlc) -> Boolean,
     ) {
         val raw = runCatching { SyncJson.decodeFromString<RawSyncRecord>(row.clocks) }.getOrNull() ?: return
-        if (db.syncOutboxDao().rowsFor(row.coll, listOf(row.rid)).isNotEmpty()) return
+        val pending = pendingFields(row.coll, row.rid)
+        if (WHOLE_RECORD in pending) return
         val confirmed by lazy { raw.confirmed().state.fields }
         val specs = raw.state.coll.fields
         db.withWriteTransaction {
@@ -1340,7 +1341,7 @@ class FirstLinkMerger(
                 val playedAt = raw.state.fields["playedAt"]
                 for ((name, field) in raw.state.fields) {
                     val stampClock = field.c ?: continue
-                    if (!sends(name)) continue
+                    if (name in pending || !sends(name)) continue
                     val won =
                         when (specs[name]?.kind) {
                             FieldKind.MIN_FIELD, FieldKind.MAX_FIELD -> field.v != confirmed[name]?.v
@@ -1578,6 +1579,8 @@ class FirstLinkMerger(
                 db.syncStateDao().upsert(it.copy(enabled = true, linkedAt = clock.now()))
             }
         }
+        // Adopting the server's library runs no round that would ask for its feeds.
+        engine.requestPendingFirstFetch()
     }
 
     private suspend fun nodeId(): NodeId =
@@ -1630,18 +1633,50 @@ class FirstLinkMerger(
         )
     }
 
+    /**
+     * Seeds the record of one local row. Fields the server has confirmed keep their accepted
+     * clocks: a row's time can be newer than the write it holds, so seeding them again would send
+     * an old value over another device's. Everything else in a stored record was seeded by a link
+     * that stopped before its upload. It is seeded anew, because it carries that link's node, which
+     * the capture pass does not take for this device's, and because the row may have changed since.
+     */
     private suspend fun writeSeed(
         coll: SyncCollection,
         rid: String,
         fields: Map<String, FieldState>,
     ) {
-        // A seed never overwrites a fuller raw record an earlier step already stored.
-        if (clockStore.get(coll.wire, rid) != null) return
-        clockStore.put(
-            coll.wire,
-            rid,
-            RawSyncRecord(RecordState(coll, fields), accepted = AcceptedSyncRecord(RecordState(coll), 0L)),
-        )
+        val stored = clockStore.get(coll.wire, rid)
+        val raw =
+            stored ?: RawSyncRecord(RecordState(coll), accepted = AcceptedSyncRecord(RecordState(coll), 0L))
+        val pending = if (stored == null) emptySet() else pendingFields(coll.wire, rid)
+        if (WHOLE_RECORD in pending) return
+
+        val confirmed = raw.confirmed()
+        val neverConfirmed = confirmed.state.fields.isEmpty()
+
+        fun unsent(name: String): Boolean {
+            val field = raw.state.fields[name]
+            return field != null && field != confirmed.state.fields[name]
+        }
+        val seeded = fields.filterKeys { it !in pending && (neverConfirmed || unsent(it)) }
+        if (seeded.isEmpty()) return
+
+        // A field with a pending row stays as it is: that row sends it at its own clock.
+        val local = raw.state.copy(fields = raw.state.fields.filterKeys { it in pending } + seeded)
+        val merged = SyncRecordMerger.merge(local, null, confirmed.state).record
+        clockStore.put(coll.wire, rid, raw.copy(state = merged).withConfirmed(confirmed))
+    }
+
+    /** The record's fields with an outbox row; the played row carries `playedAt` too. */
+    private suspend fun pendingFields(
+        coll: String,
+        rid: String,
+    ): Set<String> {
+        val names = db.syncOutboxDao().rowsFor(coll, listOf(rid)).mapTo(HashSet()) { it.field }
+        if ("played" in names) names += "playedAt"
+        // A re-key moves the record itself, so its fields wait like those of a full capture.
+        if ("~rekey" in names) names += WHOLE_RECORD
+        return names
     }
 
     private fun stamp(
@@ -1682,6 +1717,9 @@ class FirstLinkMerger(
         const val MAX_PUSH_ROUNDS = 100
         const val UNKNOWN_TOTAL = 0
         const val PREPARING_STEP = 100
+
+        /** The outbox field of a full capture, which sends every field of its record. */
+        const val WHOLE_RECORD = "*"
         const val DELETE_CONFIRMATION = "DELETE"
         const val RESET_MODE_LIBRARY = "library"
 

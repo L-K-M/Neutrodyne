@@ -1025,6 +1025,15 @@ Each field's clock is the wire form of its row's `hlc` and **row's `nodeId`**. L
 4. Raise `sync_state.hlc` to the largest clock received in the page (applied, staged, parked or lost, [Hybrid logical clocks](#hybrid-logical-clocks)); store `cursor`; set `applying = 0`; commit. A crash before the commit re-applies the page idempotently. A record that fails validation (caps, types, URL schemes, an unknown collection) is skipped and counted in diagnostics, and the cursor still advances past it, so one hostile or too-new record cannot block every later round.
 5. After commit, drain `SyncApplyEffects` (settings and staged secrets); complete guard-approved removals through `PodcastRepository.unsubscribe(ids, origin = SYNC)` and group deletes, retaining their journal until success; reconcile `GroupChannelSync.sync()`; request first fetch of due pending podcasts (`import-sync` on Android, desktop refresh lane), artwork and notices. Required effects recover on restart even when the committed cursor already passed their records ([Durable apply effects](#durable-apply-effects)).
 
+**Implementation note (2026-12-28, first fetch after a pull).** Nothing
+called `RefreshController.requestFirstFetch()`, so podcasts added by sync
+stayed empty until the next periodic refresh. `SyncEngine` now requests it
+at the end of every completed pull, and `FirstLinkMerger` when a link
+completes, if a due `PENDING_FIRST_FETCH` row exists. The check reads the
+table, so the next round repeats a request that was lost with the process.
+Within one process each batch of new rows is requested once, because
+fetching a large library outlasts many rounds.
+
 ### Parked state and stubs
 
 - **Stubs.** An `episode` record that is effectively in progress or favourite, or an `upnext`/`session` reference, whose episode is not ingested yet but whose hints include `enc` or `ytId`, becomes a stub through 02's stub insert ([02 Restore matching](02-data-model.md#restore-matching): `inFeed = 0`, `isNew = 0`, `contentHash = 0`). Played-only and empty records never create stubs, so D23 retention keeps working.
@@ -1572,6 +1581,17 @@ confirmed, stamped at the merged clock's time. The server merges the
 field by value as well, so the higher count lands although its clock is
 not newer. The capture used to require this device's clock, so the
 server kept its lower count while the device's row kept the higher one.
+
+**Implementation note (2026-12-28, seeds of an interrupted link).** A link
+that stops before its upload leaves its seeds in `sync_clock`, and the
+next link gets a new node ID. The seed used to skip every record that
+already existed, so the old seeds kept the old node, the capture pass did
+not take them for this device's, and the library was never sent although
+the link completed. The seed now leaves only what is known to be safe:
+fields the server has confirmed keep their accepted clocks, and fields
+with a pending outbox row wait for that row. Every other field is seeded
+anew from its row under the current node. Capture likewise skips the
+fields with a pending row instead of the whole record that has one.
 
 ### Use the server's library on this device
 

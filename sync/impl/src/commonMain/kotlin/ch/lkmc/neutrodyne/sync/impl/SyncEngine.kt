@@ -14,6 +14,7 @@ import ch.lkmc.neutrodyne.core.domain.PlaybackSyncPort
 import ch.lkmc.neutrodyne.core.domain.SecretStore
 import ch.lkmc.neutrodyne.core.domain.SettingsSyncPort
 import ch.lkmc.neutrodyne.core.domain.SyncIngestHook
+import ch.lkmc.neutrodyne.core.model.PodcastStatus
 import ch.lkmc.neutrodyne.sync.api.SyncReport
 import ch.lkmc.neutrodyne.sync.api.SyncRoundFailure
 import ch.lkmc.neutrodyne.sync.api.SyncRoundPhase
@@ -118,6 +119,8 @@ class SyncEngine(
     private val capture: SettingsCapture,
     private val notices: SyncNoticeBus,
     private val onSessionApplied: suspend () -> Unit = {},
+    /** `RefreshController.requestFirstFetch` (03 Subscriptions that arrive through sync). */
+    private val requestFirstFetch: () -> Unit = {},
     /**
      * Re-primes the volatile preference cache from the store before the round's first local
      * effect or push — the persisted share gate, not the restart default, decides whether the
@@ -137,6 +140,10 @@ class SyncEngine(
      * may race; interleaved pushes would confuse the outbox ACK arithmetic.
      */
     private val roundMutex = Mutex()
+
+    /** The newest podcast row whose first fetch this process has requested; row IDs only grow. */
+    @Volatile
+    private var firstFetchRequestedUpTo = 0L
 
     /**
      * Marks the shared [SyncActivity] flag for the round's whole duration, including failures.
@@ -576,7 +583,26 @@ class SyncEngine(
                     .FeedPasswordNeeded(feedsNeedingCredentials.toList()),
             )
         }
+        requestPendingFirstFetch()
         return held
+    }
+
+    /**
+     * 10 Pull and apply step 5: podcasts a pull or a first link added are pending rows, which
+     * stay empty until the next periodic refresh unless their first fetch is requested. The
+     * check reads the table, so a request lost with the process is made by its next round.
+     * Fetching a large library outlasts many rounds; each batch is requested only once.
+     */
+    internal suspend fun requestPendingFirstFetch() {
+        val newest =
+            db
+                .podcastDao()
+                .dueForRefresh(clock.now(), scopeAll = true)
+                .filter { it.status == PodcastStatus.PENDING_FIRST_FETCH }
+                .maxOfOrNull { it.id } ?: return
+        if (newest <= firstFetchRequestedUpTo) return
+        firstFetchRequestedUpTo = newest
+        requestFirstFetch()
     }
 
     private suspend fun commitProgress(
