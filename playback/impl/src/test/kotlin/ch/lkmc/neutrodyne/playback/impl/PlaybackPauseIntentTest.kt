@@ -12,11 +12,47 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [34])
 class PlaybackPauseIntentTest {
+    @Test
+    fun pauseFromAccessibilityWorkerDispatchesPlayerAccessToMain() {
+        LifecycleHarness(RuntimeEnvironment.getApplication()).use { h ->
+            val exo = ExoPlayer.Builder(h.app).build()
+            val bridge =
+                AndroidServiceBridge(exo, h.run { h.access.open() }, h.access, h.scope, { true }, {}, exo::pause)
+            h.hub.attach(bridge)
+            val failure = AtomicReference<Throwable?>()
+            try {
+                exo.setMediaItem(MediaItem.fromUri("https://synthetic.test/item.mp3"))
+                shadowOf(Looper.getMainLooper()).idle()
+                exo.play()
+
+                val caller =
+                    Thread {
+                        try {
+                            h.controller.pause()
+                        } catch (error: Throwable) {
+                            failure.set(error)
+                        }
+                    }
+                caller.start()
+                caller.join(5_000)
+
+                assertFalse(caller.isAlive, "Pause blocked the accessibility callback")
+                assertNull(failure.get(), "Pause accessed the player from the accessibility worker thread")
+                pumpUntil { !exo.playWhenReady }
+            } finally {
+                h.hub.detach(bridge)
+                exo.release()
+            }
+        }
+    }
+
     @Test
     fun canonicalPauseCancelsTheSuspendedSessionPlayIntent() {
         LifecycleHarness(RuntimeEnvironment.getApplication()).use { h ->

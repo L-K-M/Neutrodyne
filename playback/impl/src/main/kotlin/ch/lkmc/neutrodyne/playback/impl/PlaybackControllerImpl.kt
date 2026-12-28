@@ -109,8 +109,11 @@ internal class PlaybackControllerImpl(
     override fun pause() {
         hub.newPlaybackIntent()
 
-        // Restore-Replace and unsubscribe must pause the actual player even without a UI binding.
-        hub.bridge?.pause() ?: connection.controller?.pause()
+        // Accessibility actions may arrive on a binder thread. All bridge and MediaController
+        // access stays on the player thread, including the no-binding Restore-Replace path.
+        scope.launch(Dispatchers.Main.immediate) {
+            hub.bridge?.pause() ?: connection.controller?.pause()
+        }
     }
 
     override fun togglePlayPause(origin: PlayOrigin) {
