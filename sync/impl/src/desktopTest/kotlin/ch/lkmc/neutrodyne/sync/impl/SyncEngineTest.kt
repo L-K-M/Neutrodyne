@@ -721,6 +721,62 @@ class SyncEngineTest {
             }
         }
 
+    /** The history of a large library fills a hundred pages; a round that ends early looks finished. */
+    @Test
+    fun aRoundPullsEveryPageOfALargeLibrary() =
+        runTest {
+            val lastPage = 120
+            val client =
+                object : SyncClient by InMemorySyncClient(InMemorySyncServer { NOW }) {
+                    override suspend fun sync(
+                        since: String?,
+                        changes: List<ChangeDto>,
+                    ): SyncResponse =
+                        SyncResponse(emptyList(), emptyList(), "c:00000001:0", hasMore = true, serverTime = "")
+
+                    override suspend fun changes(
+                        since: String?,
+                        limit: Int,
+                    ): ChangesPage {
+                        val page = checkNotNull(since).substringAfterLast(':').toInt() + 1
+                        return ChangesPage(emptyList(), "c:00000001:$page", hasMore = page < lastPage, serverTime = "")
+                    }
+                }
+            val db = TestDb.inMemory()
+            try {
+                seedRound(db)
+                Device(db, client).round()
+                assertEquals("c:00000001:$lastPage", db.syncStateDao().get()?.cursor)
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun aPullWhoseCursorStandsStillFails() =
+        runTest {
+            val client =
+                object : SyncClient by InMemorySyncClient(InMemorySyncServer { NOW }) {
+                    override suspend fun sync(
+                        since: String?,
+                        changes: List<ChangeDto>,
+                    ): SyncResponse =
+                        SyncResponse(emptyList(), emptyList(), "c:00000001:5", hasMore = true, serverTime = "")
+
+                    override suspend fun changes(
+                        since: String?,
+                        limit: Int,
+                    ): ChangesPage = ChangesPage(emptyList(), "c:00000001:5", hasMore = true, serverTime = "")
+                }
+            val db = TestDb.inMemory()
+            try {
+                seedRound(db)
+                assertFailsWith<IllegalStateException> { Device(db, client).round() }
+            } finally {
+                db.close()
+            }
+        }
+
     /**
      * 03 Subscriptions that arrive through sync: a pulled podcast is a pending row, which stays
      * empty until the next periodic refresh unless the round asks for its first fetch.

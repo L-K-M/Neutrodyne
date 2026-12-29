@@ -76,9 +76,13 @@ interface EpisodeDao : DownloadSourceQueries {
     @Query("SELECT * FROM episode WHERE id = :id")
     suspend fun byId(id: Long): EpisodeEntity?
 
-    /** 10's first-link seeding: every episode row with its state and position. */
+    /** Every whole row, for tests: a real library can hold more than fits in memory. */
     @Query("SELECT * FROM episode")
     abstract suspend fun all(): List<EpisodeEntity>
+
+    /** 10's first-link seeding, one podcast at a time. */
+    @Query("SELECT id, identityKey FROM episode WHERE podcastId = :podcastId")
+    suspend fun identities(podcastId: Long): List<EpisodeIdentity>
 
     @Query("SELECT * FROM episode WHERE podcastId = :podcastId AND identityKey = :identityKey")
     suspend fun byIdentityKey(

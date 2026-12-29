@@ -1025,6 +1025,15 @@ Each field's clock is the wire form of its row's `hlc` and **row's `nodeId`**. L
 4. Raise `sync_state.hlc` to the largest clock received in the page (applied, staged, parked or lost, [Hybrid logical clocks](#hybrid-logical-clocks)); store `cursor`; set `applying = 0`; commit. A crash before the commit re-applies the page idempotently. A record that fails validation (caps, types, URL schemes, an unknown collection) is skipped and counted in diagnostics, and the cursor still advances past it, so one hostile or too-new record cannot block every later round.
 5. After commit, drain `SyncApplyEffects` (settings and staged secrets); complete guard-approved removals through `PodcastRepository.unsubscribe(ids, origin = SYNC)` and group deletes, retaining their journal until success; reconcile `GroupChannelSync.sync()`; request first fetch of due pending podcasts (`import-sync` on Android, desktop refresh lane), artwork and notices. Required effects recover on restart even when the committed cursor already passed their records ([Durable apply effects](#durable-apply-effects)).
 
+**Implementation note (2026-12-29, a page of a large library).** The
+collection order above is now the one the code uses; it sorted by wire
+name before, so a page's episodes were parked although the page carried
+their podcasts. Episode records are also ordered by podcast. For the
+podcast it is at, a page's transaction keeps the keys of the parked rows
+and the matcher's candidates, so both are read once per podcast instead
+of once per record. Parking a history of 100,000 records was quadratic
+before.
+
 **Implementation note (2026-12-28, first fetch after a pull).** Nothing
 called `RefreshController.requestFirstFetch()`, so podcasts added by sync
 stayed empty until the next periodic refresh. `SyncEngine` now requests it
@@ -1038,7 +1047,7 @@ fetching a large library outlasts many rounds.
 
 - **Stubs.** An `episode` record that is effectively in progress or favourite, or an `upnext`/`session` reference, whose episode is not ingested yet but whose hints include `enc` or `ytId`, becomes a stub through 02's stub insert ([02 Restore matching](02-data-model.md#restore-matching): `inFeed = 0`, `isNew = 0`, `contentHash = 0`). Played-only and empty records never create stubs, so D23 retention keeps working.
 - **Parked.** Other unresolved live references are stored in `sync_parked` (`podcastSyncId`, `identityKey`, `guid`, `enclosureKey = UrlNormalizer.forIdentity(enc)`, the record JSON, `receivedAt`): episode records of known podcasts not yet ingested, and live `member` and `upnext` records whose podcast is missing (members use `identityKey = "@member:" + groupUuid`).
-- **Release.** 03's ingestion calls `SyncIngestHook.afterIngest(podcastId)` after inserting episodes; `SyncParkedStateApplier` loads the podcast's parked rows, matches them with 02's restore ladder and applies the matched ones with `applying = 1`. Podcast or group inserts by `SyncApplier` release their parked members in the same transaction. A retry re-reads each journal row after acquiring the write transaction: unlink or expiry can remove it, and another page can add fields after the initial read. Removed rows are skipped; accumulated fields are applied before deleting the journal row.
+- **Release.** 03's ingestion calls `SyncIngestHook.afterIngest(podcastId)` after inserting episodes; `SyncParkedStateApplier` loads the podcast's parked rows, matches them with 02's restore ladder and applies the matched ones with `applying = 1`. Podcast or group inserts by `SyncApplier` release their parked members in the same transaction. A retry re-reads each journal row after acquiring the write transaction: unlink or expiry can remove it, and another page can add fields after the initial read. Removed rows are skipped; accumulated fields are applied before deleting the journal row. At each start `SyncParkedRecoveryInitializer` retries the podcasts whose release a crash can have skipped, with one transaction per podcast. A podcast that still waits for its first fetch is left to it (implementation note 2026-12-29: a new device parks its whole listening history, and retrying all of it in one transaction held up every start until the feeds were loaded). A retry writes the projection even when `sync_clock` already holds the record's values: the first link stores the clocks of the records it parks too, and such a row used to be dropped as already known, so a new device showed its whole history as unplayed.
 - **Expiry.** Parked rows are deleted with their podcast's tombstone and by `db-maintenance` after 180 days (02).
 
 ### Sync round
@@ -1074,6 +1083,12 @@ sequenceDiagram
 ```
 
 `SyncEngine.round(reason)` returns a `SyncReport {pushed, applied, stale, rejected, pulled, held, durationMs}`; a round stops early at the platform deadline (Android 8 min soft deadline in periodic work; the desktop has none) and leaves the rest to the next round. A round with an empty outbox and no reason to pull is a no-op without network traffic.
+
+**Implementation note (2026-12-29, complete pulls).** The limit of 50 is
+for pushes only. It also ended the pull after 51 pages, and the round
+still reported success, so a device that was sent 100,000 records had
+half of them until a later round. A pull now ends at the server's last
+page, and fails if the cursor stops advancing.
 
 ### Scheduling on Android
 
@@ -1373,6 +1388,15 @@ stateDiagram-v2
 4. Finish seeding `sync_clock.raw` and its field clocks for every matched/applied record as above, with the received clocks for server-won fields and the frozen historical stamps for local-won fields; set `enabled = 1`, `cursor` = the last pulled cursor, `hlc = max(own, every clock seen, now)`.
 5. Capture only fields the server lacks or the local side won, using the frozen `onApplied` inputs and their pre-merge timestamps: podcast presence from `subscribedAt`, user fields/overrides from their local change time, groups from `updatedAt`, members/Up next from `addedAt`, episodes from state/position timestamps and the session from `play_session.updatedAt`. `captureAt` takes the literal value too. Server-won fields are never re-stamped. Server-only Up next items appended in step 3 get fresh order keys/clocks for the deliberately merged order; settings the account lacked use literal `v` captures at now. Write `linkedAt` in the completing transaction.
 6. Push in rounds of 1,000; the server's field merge keeps whichever side is newer.
+
+**Implementation note (2026-12-29, large accounts).** Step 1's staging
+file is now the only copy of the pulled records. They were also kept in
+memory, and a phone-sized heap ran out while linking to an account with
+100,000 records. `FirstLinkMerger` reads the file once per step and
+holds one record at a time; for the parked records it keeps the byte
+offset of each episode's line. The capture pass reads `sync_clock` in
+pages, and the seeds read one podcast's episodes at a time.
+`FirstLinkScaleTest` links 100,000 records in a 128 MB heap.
 
 **Implementation note (2026-11-04, MS2).** The base branch has no
 `LibraryMerger` implementation (05's `RestoreMerger` refuses the `LINK_*`

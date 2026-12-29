@@ -55,6 +55,7 @@ import ch.lkmc.neutrodyne.sync.protocol.dto.RecordDto
 import ch.lkmc.neutrodyne.sync.protocol.dto.SyncRequest
 import ch.lkmc.neutrodyne.sync.protocol.dto.SyncResponse
 import ch.lkmc.neutrodyne.sync.protocol.dto.TokenResponse
+import dev.zacsweers.metro.Provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1235,6 +1236,43 @@ class FirstLinkMergerTest {
                 assertEquals("one", parked.single().guid, "the match hints ride along")
             } finally {
                 db.close()
+            }
+        }
+
+    /**
+     * The link stores the clocks of every record it received, those it parks included. The ingest
+     * that brings the episode still owes its state: a new device would show nothing as played.
+     */
+    @Test
+    fun aRecordTheLinkParkedAppliesOnceItsEpisodeArrives() =
+        runTest {
+            for (choice in listOf(FirstLinkChoice.MERGE, FirstLinkChoice.USE_SERVER)) {
+                val db = TestDb.inMemory()
+                val library = FakeLibraryMerger()
+                try {
+                    link(db, deviceId = device)
+                    library.unmatched = listOf(podcastSyncId to "g:one")
+                    val client = CountingClient(listOf(podcastRecord(), episodeRecordWithEqualClocks(october)))
+                    assertTrue(mergerOf(db, client, library).merge(choice) is FirstLinkResult.Completed)
+                    assertEquals(1, db.syncParkedDao().count(), "$choice")
+
+                    var podcastId = 0L
+                    var episodeId = 0L
+                    db.withWriteTransaction {
+                        db.syncStateDao().withApplying {
+                            episodeId = insertLibrary(db)
+                            podcastId = checkNotNull(db.podcastDao().bySyncId(podcastSyncId)).id
+                        }
+                    }
+                    SyncParkedStateApplier(Provider { db }, Provider { applier(db) }).afterIngest(podcastId)
+
+                    val state = db.episodeStateDao().byEpisode(episodeId)
+                    assertEquals(october, state?.playedAt, "$choice")
+                    assertEquals(true, state?.isFavorite, "$choice")
+                    assertEquals(0, db.syncParkedDao().count(), "$choice")
+                } finally {
+                    db.close()
+                }
             }
         }
 

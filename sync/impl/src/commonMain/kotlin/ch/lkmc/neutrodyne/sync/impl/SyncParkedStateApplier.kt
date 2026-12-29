@@ -36,10 +36,15 @@ class SyncParkedStateApplier(
 
     /**
      * The restart pass: a crash after an ingest commit but before `afterIngest` must not strand
-     * records behind the cursor that already advanced past them. Runs once per start; empty
-     * tables make it a no-op.
+     * records behind the cursor that already advanced past them. Runs once per start, with one
+     * transaction per podcast, so a large backlog never keeps other writers out for long. A
+     * podcast that still waits for its first fetch is left to that fetch.
      */
-    suspend fun retryAll(): SyncApplyResult = applier().applyParkedRecords(db().syncParkedDao().all())
+    suspend fun retryAll(): SyncApplyResult {
+        var total = SyncApplyResult(applied = 0, stale = 0, parked = 0, held = 0, invalid = 0)
+        for (podcastSyncId in db().syncParkedDao().podcastsToRetry()) total += retryPodcast(podcastSyncId)
+        return total
+    }
 }
 
 /**

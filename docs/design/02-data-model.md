@@ -2019,6 +2019,8 @@ DAOs over the [sync tables](#sync-tables) for 10's engine (MS0: `SyncOutboxDao` 
 | `SyncOutboxDao.ridsWithPodcastPrefix(syncId)`, `SyncClockDao.ridsWithPodcastPrefix(syncId)` | `SELECT coll, rid FROM <table> WHERE (coll IN ('episode', 'upnext') AND substr(rid, 1, 36) = :syncId) OR (coll = 'member' AND substr(rid, 37, 36) = :syncId)` — a scan, acceptable for the rare podcast redirect (≈ 30,000 clock rows at the N5 scale) |
 | `SyncClockDao.deleteRids(coll, rids)` | `DELETE FROM sync_clock WHERE coll = :coll AND rid IN (:rids)` (retention) |
 | `SyncParkedDao.park(row)`, `forPodcast(syncId)`, `delete(ids)` | `@Insert`; `SELECT * FROM sync_parked WHERE podcastSyncId = :syncId ORDER BY id`; `DELETE FROM sync_parked WHERE id IN (:ids)` |
+| `SyncParkedDao.keys()`, `keysOf(syncId)`, `withIdentityKey(key)`, `podcastsToRetry()` | `SELECT id, podcastSyncId, identityKey FROM sync_parked`, all or one podcast's: what is parked, without the records; one identity's rows in every podcast (a group's parked members); the `syncId`s of podcasts that have parked rows and either a `lastAttemptAt` or an episode in the feed (10's start-up retry) |
+| `SyncClockDao.rowsAfter(coll, rid, limit)`, `keysAfter(coll, rid, limit)` | `SELECT … FROM sync_clock WHERE (coll, rid) > (:coll, :rid) ORDER BY coll, rid LIMIT :limit`: a pass over the whole table that holds one page; the row value lets SQLite seek to it |
 | `SyncParkedDao.expire(before)`, `count()` | `DELETE FROM sync_parked WHERE receivedAt < :before` (maintenance, 180 days); `SELECT COUNT(*) FROM sync_parked` |
 | `SyncHeldDao.observeAll()`, `upsert(row)`, `delete(id)` | `SELECT * FROM sync_held ORDER BY heldAt` (`Flow`, the held-changes prompt); `@Upsert`; `DELETE FROM sync_held WHERE id = :id` |
 

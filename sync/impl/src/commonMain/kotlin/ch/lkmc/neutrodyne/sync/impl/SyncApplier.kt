@@ -65,7 +65,20 @@ data class SyncApplyResult(
     val remotePlayed: List<RemotePlayedMark> = emptyList(),
     /** A committed session winner requires a post-commit offer evaluation. */
     val sessionApplied: Boolean = false,
-)
+) {
+    /** The outcome of two transactions of one pass. */
+    operator fun plus(other: SyncApplyResult): SyncApplyResult =
+        SyncApplyResult(
+            applied = applied + other.applied,
+            stale = stale + other.stale,
+            parked = parked + other.parked,
+            held = held + other.held,
+            invalid = invalid + other.invalid,
+            feedsNeedingCredentials = feedsNeedingCredentials + other.feedsNeedingCredentials,
+            remotePlayed = remotePlayed + other.remotePlayed,
+            sessionApplied = sessionApplied || other.sessionApplied,
+        )
+}
 
 /** A remote `played` the committed page projected onto the loaded item (10 Remote played marks). */
 data class RemotePlayedMark(
@@ -75,6 +88,9 @@ data class RemotePlayedMark(
 
 /** The parked `identityKey` of a membership row: `@member:<groupUuid>` (10 Parked state). */
 internal const val MEMBER_KEY_PREFIX = "@member:"
+
+/** 02 Transactions and threading: `IN (:ids)` lists are chunked at 500 bound variables. */
+private const val BIND_CHUNK = 500
 
 /**
  * The pull side of 10 Pull and apply: one write transaction per page with `applying = 1`, field
@@ -107,6 +123,29 @@ class SyncApplier(
     private val clockStore = SyncClockStore(db)
     private val matcher = EpisodeMatcher(db.backupDao())
 
+    /**
+     * What one write transaction has read about the podcast it is at. The records of a large
+     * library come a thousand to a page, so whatever belongs to a podcast is read once for all of
+     * its records instead of once for each.
+     */
+    private inner class Batch {
+        val matcher = this@SyncApplier.matcher.batch()
+        private var parkedPodcast: String? = null
+        private val parkedIds = HashMap<String, MutableList<Long>>()
+
+        /** The row IDs parked under one identity. [park] adds the row it inserts. */
+        suspend fun parkedIds(identity: ParkedIdentity): MutableList<Long> {
+            if (identity.podcastSyncId != parkedPodcast) {
+                parkedIds.clear()
+                for (key in db.syncParkedDao().keysOf(identity.podcastSyncId)) {
+                    parkedIds.getOrPut(key.identityKey) { mutableListOf() } += key.id
+                }
+                parkedPodcast = identity.podcastSyncId
+            }
+            return parkedIds.getOrPut(identity.identityKey) { mutableListOf() }
+        }
+    }
+
     suspend fun applyPage(
         records: List<RecordDto>,
         roundId: Long,
@@ -134,14 +173,14 @@ class SyncApplier(
                     db.withWriteTransaction<Unit> {
                         if (expectedProfile != null) requireSyncProfile(expectedProfile, db.syncStateDao().get())
                         db.syncStateDao().withApplying<Unit> {
-                            val ordered = records.sortedBy { it.coll }
-                            for (dto in ordered) {
-                                val rid = wireRid(dto)
+                            val batch = Batch()
+                            for (record in inApplyOrder(records)) {
                                 val result =
                                     applyRecord(
-                                        dto,
+                                        record.dto,
                                         roundId,
-                                        rid?.let { staged[it] },
+                                        batch,
+                                        record.rid?.let { staged[it] },
                                         dropKeys,
                                         feedsNeedingCredentials,
                                         remotePlayed = remotePlayed,
@@ -149,7 +188,7 @@ class SyncApplier(
                                 when (result) {
                                     is RecordOutcome.Applied -> {
                                         applied++
-                                        if (dto.coll == SyncCollection.SESSION.wire) sessionApplied = true
+                                        if (record.coll == SyncCollection.SESSION) sessionApplied = true
                                     }
 
                                     is RecordOutcome.Stale -> {
@@ -225,18 +264,38 @@ class SyncApplier(
         }
     }
 
-    private suspend fun wireRid(dto: RecordDto): String? {
-        val coll = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull() ?: return null
-        return runCatching { RecordId.fromWire(coll, dto.id) }.getOrNull()?.rid
+    /** One record of a page; an unknown collection or a malformed ID leaves its half null. */
+    private class PageRecord(
+        val dto: RecordDto,
+    ) {
+        val coll: SyncCollection? = runCatching { SyncCollection.fromWire(dto.coll) }.getOrNull()
+        val rid: String? = coll?.let { runCatching { RecordId.fromWire(it, dto.id) }.getOrNull()?.rid }
     }
 
+    /**
+     * 10 Pull and apply's collection order, so that a page's members and episodes find its
+     * podcasts. Episodes are ordered by podcast as well, which [Batch] reads once each.
+     */
+    private fun inApplyOrder(records: List<RecordDto>): List<PageRecord> =
+        records
+            .map(::PageRecord)
+            .sortedWith(
+                compareBy({ it.coll }, { record -> record.rid.takeIf { record.coll == SyncCollection.EPISODE } }),
+            )
+
+    /**
+     * Merges one record and writes its projection. [fromJournal] marks the retry of a parked row:
+     * it is not parked again, and its projection is due even if `sync_clock` holds its values
+     * already, because a first link stores the clocks of the records it parks as well.
+     */
     private suspend fun applyRecord(
         dto: RecordDto,
         roundId: Long,
+        batch: Batch,
         stagedAuth: StagedAuth? = null,
         dropKeys: MutableList<String> = mutableListOf(),
         feedsNeedingCredentials: MutableList<Long> = mutableListOf(),
-        journalParked: Boolean = true,
+        fromJournal: Boolean = false,
         remotePlayed: MutableList<RemotePlayedMark>,
     ): RecordOutcome {
         val coll =
@@ -253,7 +312,7 @@ class SyncApplier(
         val accepted = stored.confirm(incoming)
         val authField = incoming.fields["auth"]
         val merge = SyncRecordMerger.merge(stored?.state, pending, incoming.withoutField("auth"))
-        if (merge.advanced.isEmpty() && merge.lost.isEmpty() && merge.record == stored?.state) {
+        if (!fromJournal && merge.advanced.isEmpty() && merge.lost.isEmpty() && merge.record == stored?.state) {
             // A lost ACK can make an equal echo the first durable proof of acceptance.
             clockStore.put(coll.wire, resolved.rid, checkNotNull(stored).withConfirmed(accepted))
             return RecordOutcome.Stale
@@ -283,11 +342,11 @@ class SyncApplier(
                 }
 
                 SyncCollection.EPISODE -> {
-                    applyEpisode(resolved, merge, dto.by ?: stored?.by, remotePlayed)
+                    applyEpisode(resolved, merge, dto.by ?: stored?.by, remotePlayed, batch)
                 }
 
                 SyncCollection.UPNEXT -> {
-                    applyUpNext(resolved, merge)
+                    applyUpNext(resolved, merge, batch)
                 }
 
                 SyncCollection.SESSION -> {
@@ -327,8 +386,8 @@ class SyncApplier(
             )
             deleteLostPending(coll.wire, resolved.rid, merge.advanced)
         }
-        if (outcome is RecordOutcome.Parked && journalParked) {
-            park(coll, resolved, incoming, dto)
+        if (outcome is RecordOutcome.Parked && !fromJournal) {
+            park(coll, resolved, incoming, dto, batch)
         }
         return outcome
     }
@@ -716,6 +775,7 @@ class SyncApplier(
         merge: RecordMerge,
         by: String?,
         remotePlayed: MutableList<RemotePlayedMark>,
+        batch: Batch,
     ): RecordOutcome {
         val episodeId = id as RecordId.Episode
         val podcast =
@@ -727,7 +787,7 @@ class SyncApplier(
                     RecordOutcome.Parked
                 }
         val hints = merge.record.match
-        val matched = matcher.match(podcast.id, episodeId.key.value, hints)
+        val matched = batch.matcher.match(podcast.id, episodeId.key.value, hints)
         if (matched == null) {
             val effect = EpisodeStateRules.derive(merge.record.fields)
             val canStub =
@@ -740,6 +800,7 @@ class SyncApplier(
                     .insertStub(
                         episodeEntity(podcast.id, episodeId.key.value, hints, clock.now()),
                     )
+            batch.matcher.forget()
             if (idInserted == -1L) {
                 db
                     .episodeDao()
@@ -851,6 +912,7 @@ class SyncApplier(
     private suspend fun applyUpNext(
         id: RecordId,
         merge: RecordMerge,
+        batch: Batch,
     ): RecordOutcome {
         val episodeId = id as RecordId.Episode
         val inQueue = merge.record.booleanField("in") ?: true
@@ -862,7 +924,7 @@ class SyncApplier(
                     else -> RecordOutcome.Parked
                 }
         val hints = merge.record.match
-        var matched = matcher.match(podcast.id, episodeId.key.value, hints)
+        var matched = batch.matcher.match(podcast.id, episodeId.key.value, hints)
         if (matched == null && inQueue && (hints?.enc != null || hints?.ytId != null)) {
             // 10 Pull and apply: an unresolved Up-next reference with enclosure or YouTube hints
             // becomes a stub through 02's stub insert, so the queue entry survives before the
@@ -871,6 +933,7 @@ class SyncApplier(
                 db
                     .episodeDao()
                     .insertStub(episodeEntity(podcast.id, episodeId.key.value, hints, clock.now()))
+            batch.matcher.forget()
             matched =
                 if (inserted == -1L) {
                     db.episodeDao().byIdentityKey(podcast.id, episodeId.key.value)?.id
@@ -974,6 +1037,7 @@ class SyncApplier(
         id: RecordId,
         incoming: RecordState,
         dto: RecordDto,
+        batch: Batch,
     ) {
         val parked =
             when (id) {
@@ -981,11 +1045,12 @@ class SyncApplier(
                 is RecordId.Episode -> ParkedIdentity(id.podcast.value, id.key.value)
                 else -> return
             }
-        val candidates = db.syncParkedDao().forPodcast(parked.podcastSyncId)
+        val ids = batch.parkedIds(parked)
         var existing: SyncParkedEntity? = null
         var existingDto: RecordDto? = null
-        for (row in candidates) {
-            if (row.identityKey != parked.identityKey) continue
+        for (parkedId in ids) {
+            // A row this transaction released since the IDs were read is gone.
+            val row = db.syncParkedDao().byId(parkedId) ?: continue
             val decoded = decodeParked(row) ?: continue
             if (decoded.coll == coll.wire) {
                 existing = row
@@ -1004,19 +1069,17 @@ class SyncApplier(
                 incoming
             }
         val mergedDto = merged.toDto(id, maxOf(existingDto?.seq ?: 0L, dto.seq), dto.by ?: existingDto?.by)
-        db
-            .syncParkedDao()
-            .upsert(
-                SyncParkedEntity(
-                    id = existing?.id ?: 0L,
-                    podcastSyncId = parked.podcastSyncId,
-                    identityKey = parked.identityKey,
-                    guid = merged.match?.guid,
-                    enclosureKey = merged.match?.enc?.let(UrlNormalizer::forIdentity),
-                    record = SyncJson.encodeToString(RecordDto.serializer(), mergedDto),
-                    receivedAt = clock.now(),
-                ),
+        val row =
+            SyncParkedEntity(
+                id = existing?.id ?: 0L,
+                podcastSyncId = parked.podcastSyncId,
+                identityKey = parked.identityKey,
+                guid = merged.match?.guid,
+                enclosureKey = merged.match?.enc?.let(UrlNormalizer::forIdentity),
+                record = SyncJson.encodeToString(RecordDto.serializer(), mergedDto),
+                receivedAt = clock.now(),
             )
+        if (existing == null) ids += db.syncParkedDao().park(row) else db.syncParkedDao().upsert(row)
     }
 
     /**
@@ -1035,6 +1098,7 @@ class SyncApplier(
         var held = 0
         var invalid = 0
         val resolved = ArrayList<Long>(rows.size)
+        val batch = Batch()
         for (snapshot in rows) {
             // Rows were read before this transaction. Unlink may have removed them, or a
             // later page may have accumulated new fields; apply only the current journal row.
@@ -1049,7 +1113,7 @@ class SyncApplier(
                 invalid++
                 continue
             }
-            when (applyRecord(dto!!, roundId = 0L, journalParked = false, remotePlayed = remotePlayed)) {
+            when (applyRecord(dto!!, roundId = 0L, batch, fromJournal = true, remotePlayed = remotePlayed)) {
                 RecordOutcome.Applied -> {
                     resolved += row.id
                     applied++
@@ -1075,7 +1139,7 @@ class SyncApplier(
                 }
             }
         }
-        if (resolved.isNotEmpty()) db.syncParkedDao().delete(resolved)
+        deleteParked(resolved)
         return SyncApplyResult(applied, stale, parked, held, invalid, remotePlayed = remotePlayed.toList())
     }
 
@@ -1108,10 +1172,11 @@ class SyncApplier(
         db.groupDao().groupByUuid(uuid) == null &&
             clockStore.get(SyncCollection.GROUP.wire, uuid)?.state?.let(RecordMerger::isDead) == true
 
-    private suspend fun deleteParkedForPodcast(syncId: String) {
-        val rows = db.syncParkedDao().forPodcast(syncId)
-        if (rows.isNotEmpty()) db.syncParkedDao().delete(rows.map { it.id })
-    }
+    private suspend fun deleteParkedForPodcast(syncId: String) =
+        deleteParked(db.syncParkedDao().keysOf(syncId).map { it.id })
+
+    private suspend fun deleteParked(ids: List<Long>) =
+        ids.chunked(BIND_CHUNK).forEach { db.syncParkedDao().delete(it) }
 
     private suspend fun releaseParkedMembersByPodcast(syncId: String) {
         val rows =
@@ -1120,7 +1185,7 @@ class SyncApplier(
     }
 
     private suspend fun releaseParkedMembersByGroup(uuid: String) {
-        val rows = db.syncParkedDao().all().filter { it.identityKey == MEMBER_KEY_PREFIX + uuid }
+        val rows = db.syncParkedDao().withIdentityKey(MEMBER_KEY_PREFIX + uuid)
         if (rows.isNotEmpty()) applyParkedRows(rows)
     }
 
