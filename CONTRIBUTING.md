@@ -78,6 +78,11 @@ table assigns to the kind of code it touches — the PR template repeats them:
   get a version bump, an exported JSON, a migration and a migration test;
   interfaces get fakes plus contract tests; ViewModels get Turbine tests of
   `uiState`; UI gets Compose behaviour tests and Roborazzi captures.
+- Connected Android tests clear and uninstall the Neutrodyne they test,
+  development builds included. Run them on an emulator or a managed device. The
+  build refuses a phone unless you name it in
+  `-Pneutrodyne.disposableDevice=<serial>`; do that only if nothing on it is
+  worth keeping.
 - No automatic test retries in CI; flaky tests are fixed, not retried.
 - No MockK in `commonTest` or `androidTest`; the fake catalogue lives in
   `:core:testing`.

@@ -31,6 +31,7 @@ class AndroidSystemTestConventionPlugin : Plugin<Project> {
                 }
                 buildTypes { configureEach { signingConfig = signingConfigs.getByName(SIGNING_CONFIG) } }
             }
+            guardConnectedTests()
             // Like androidTest APKs, this APK is never published. Licensee remains on
             // the shipped shells; JUnit's existing test-only EPL dependency stays out of them.
             registerDependencyPolicy()

@@ -166,6 +166,8 @@ and verification procedure. State any inability to reproduce the failure.
   required release checks before releasing.
 - Validate the requested command, options, platform, and configuration.
   Unrelated green CI is not proof that the reported problem is fixed.
+- Run connected Android tests on an emulator only. They clear and uninstall
+  the app they test, so a phone in use loses its library.
 - Recheck after the final edit. Distinguish local checks from CI results.
 
 ## Commit messages
