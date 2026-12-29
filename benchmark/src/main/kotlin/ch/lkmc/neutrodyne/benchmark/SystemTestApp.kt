@@ -48,7 +48,24 @@ internal class SystemTestApp {
         val output = shell("am start -W -n $PACKAGE/ch.lkmc.neutrodyne.MainActivity")
         assertTrue(output, output.contains("Status: ok"))
         await("fixture receiver ready") { probe("ready").getInt("pid") > 0 }
+        dismissVerificationNotice()
         node(By.res("nav_feeds"))
+    }
+
+    /**
+     * Since 2026-12-01 (VerificationTimeline.NOTICE_FROM) a non-debug Android build shows the
+     * VERIFICATION_ENFORCEMENT dialog after a data clear when VERIFICATION_NOTICE_SHOWN_AT is
+     * ABSENT, blocking every UI lookup. Dismiss it through its OK button when present; on debug
+     * builds or before the notice date the short wait simply finds nothing.
+     */
+    private fun dismissVerificationNotice() {
+        val ok =
+            device.wait(Until.findObject(By.text("OK")), VERIFICATION_DIALOG_TIMEOUT_MS)
+                ?: return
+        if (ok.isClickable) ok.click()
+        await("verification notice dismissed") {
+            device.wait(Until.findObject(By.text("OK")), POLL_MS) == null
+        }
     }
 
     fun background() {
@@ -145,6 +162,7 @@ internal class SystemTestApp {
         const val TEST_PACKAGE = "ch.lkmc.neutrodyne.benchmark"
         const val UI_TIMEOUT_MS = 30_000L
         const val TRANSFER_TIMEOUT_MS = 120_000L
+        private const val VERIFICATION_DIALOG_TIMEOUT_MS = 5_000L
         private const val POLL_MS = 200L
         private const val BACKGROUND_SETTLE_MS = 1_500L
     }
