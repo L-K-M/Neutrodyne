@@ -16,6 +16,7 @@ class AndroidTestingConventionPlugin : Plugin<Project> {
         with(target) {
             pluginManager.withPlugin("com.android.application") {
                 extensions.configure<ApplicationExtension> { configureAndroidTesting(this) }
+                guardConnectedTests()
             }
             pluginManager.withPlugin("com.android.library") {
                 extensions.configure<LibraryExtension> { configureAndroidTesting(this) }
