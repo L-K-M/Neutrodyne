@@ -70,11 +70,13 @@ class PerAppLanguageTest {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || GERMAN in shipped,
         )
 
-        // Baseline: the GMDs boot en-US.
+        // Baseline: the GMDs boot en-US. Close through the menu's own Close key rather than
+        // Espresso.pressBack: while a Compose Dialog owns window focus, Espresso's default root
+        // matcher can keep the unfocused activity root and time out waiting for focus.
         compose.onNodeWithTag("radio_menu").performClick()
         compose.onNodeWithTag("nav_library").assertIsDisplayed().assert(hasText("Library"))
-        androidx.test.espresso.Espresso
-            .pressBack()
+        compose.onNodeWithTag("radio_menu_close").performClick()
+        compose.onNodeWithTag("radio_destinations").assertDoesNotExist()
 
         compose.runOnUiThread {
             AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(GERMAN))

@@ -919,15 +919,24 @@ class PlaybackServiceTest {
 
     private fun tapNotification(label: String) {
         phase("notification/action-$label")
-        check(device.openNotification()) { "Notification shade could not be opened" }
         // Notification action buttons live in the SystemUI window. App content can
         // contain the label as a substring ("Play" in "Playback fixture"), so scope
         // every locator to SystemUI; unscoped matching clicked an episode row.
         val deadline = SystemClock.elapsedRealtime() + 2 * WAIT_MS
         var staleAttempts = 0
+        var openedAt = 0L
         while (SystemClock.elapsedRealtime() < deadline) {
-            val remaining = deadline - SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
+            val remaining = deadline - now
             if (remaining <= 0) break
+            // pressBack() waits only 1 s for SystemUI. On a busy runner that sync times out
+            // while the Back key is still pending, and the late key collapses a shade opened
+            // too soon. Keep re-expanding the shade while the action is missing instead of
+            // searching a closed shade for the whole budget.
+            if (openedAt == 0L || now - openedAt >= SHADE_REOPEN_MS) {
+                check(device.openNotification()) { "Notification shade could not be opened" }
+                openedAt = SystemClock.elapsedRealtime()
+            }
             // A slow API 26 shade is still expanding when the action first appears: a click at
             // its first bounds landed beside the moving button and nothing paused. Click only
             // once SystemUI is idle and the button has stopped moving.
@@ -947,6 +956,10 @@ class PlaybackServiceTest {
                 // Let SystemUI dispatch the action's intent before the shade collapses.
                 device.waitForIdle(minOf(SHADE_IDLE_MS, remaining))
                 device.pressBack()
+                // Let a timed-out Back settle before the next tap opens the shade again.
+                device.waitForIdle(
+                    minOf(SHADE_IDLE_MS, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)),
+                )
                 return
             } catch (stale: StaleObjectException) {
                 if (++staleAttempts == 3) throw stale
@@ -1109,6 +1122,7 @@ class PlaybackServiceTest {
         // class loading; the shared wait budget doubles there only.
         val WAIT_MS = if (Build.VERSION.SDK_INT < 29) 60_000L else 30_000L
         const val SHADE_IDLE_MS = 2_000L
+        const val SHADE_REOPEN_MS = 2_000L
         const val DATA_CYCLE_GRACE_MS = 10_000L
         const val DATA_CYCLE_MS = 10_000L
         const val THIRTY_MINUTES_MS = 30 * 60 * 1_000L
