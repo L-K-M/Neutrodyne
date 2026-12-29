@@ -99,6 +99,15 @@ class BenchmarkSeedReceiver : BroadcastReceiver() {
                 db.playSessionDao().write(PlaySessionEntity(currentEpisodeId = firstEpisode, updatedAt = 0))
                 check(graph.settingsRepository.set(UpdateSettingKeys.CHECK_ENABLED, false) is Outcome.Success)
                 check(graph.settingsRepository.set(UpdateSettingKeys.FIRST_RUN_CHOICE_DONE, true) is Outcome.Success)
+                // Since 2026-12-01 (VerificationTimeline.NOTICE_FROM) a non-debug Android build
+                // shows the VERIFICATION_ENFORCEMENT dialog when this key is ABSENT, which blocks
+                // every benchmark journey's UI lookup. Mark the notice as already shown.
+                check(
+                    graph.settingsRepository.set(
+                        UpdateSettingKeys.VERIFICATION_NOTICE_SHOWN_AT,
+                        System.currentTimeMillis(),
+                    ) is Outcome.Success,
+                )
                 check(graph.settingsRepository.set(AppearanceSettingKeys.DYNAMIC_COLOR, false) is Outcome.Success)
                 check(graph.settingsRepository.set(AppearanceSettingKeys.THEME, ThemeMode.LIGHT) is Outcome.Success)
                 marker.writeText("300 podcasts; 50000 episodes; 20 groups\n")
