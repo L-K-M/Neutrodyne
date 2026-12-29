@@ -93,8 +93,8 @@ jobs:
       - name: KGP assertion (PLAN M0 AC3)
         # The root project's buildEnvironment: plugins load through the included build, so :app's lists none (01 S1)
         run: ./gradlew -q buildEnvironment | grep -E 'kotlin-gradle-plugin:.*2\.4\.20'
-      - name: Native policy regression tests
-        run: ./gradlew -p build-logic :convention:test --tests NativeLicencePolicyTest
+      - name: Build policy regression tests
+        run: ./gradlew -p build-logic :convention:test --tests NativeLicencePolicyTest --tests ConnectedTestGuardTest
       - name: Static checks (M0a)
         run: >-
           ./gradlew spotlessCheck :app:lintRelease assertModuleGraph
