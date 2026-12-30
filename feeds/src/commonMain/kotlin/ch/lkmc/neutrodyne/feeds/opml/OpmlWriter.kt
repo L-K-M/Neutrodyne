@@ -5,6 +5,7 @@ package ch.lkmc.neutrodyne.feeds.opml
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import okio.BufferedSink
+import okio.ByteString.Companion.encodeUtf8
 
 /**
  * The deterministic OPML 2.0 writer shared by both apps and the sync server (05 OPML export, D31).
@@ -33,9 +34,17 @@ public object OpmlWriter {
     private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
     private val WEEKDAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
-    /** 05 Structure: `displayTitle.lowercase()`, then `displayTitle`, then `xmlUrl`, in code-point order. */
-    private val FEED_ORDER =
-        compareBy<ExportFeed>({ it.displayTitle.lowercase() }, { it.displayTitle }, { it.xmlUrl })
+    /**
+     * Unsigned UTF-8 byte order matches Unicode code-point order (05 Structure).
+     * String comparison puts supplementary characters before some BMP letters.
+     * Compute the common sort key once per feed and encode tie-breakers only on ties.
+     */
+    private fun sortedFeeds(document: ExportDocument): List<ExportFeed> =
+        document.feeds
+            .map { it to it.displayTitle.lowercase().encodeUtf8() }
+            .sortedWith(
+                compareBy({ it.second }, { it.first.displayTitle.encodeUtf8() }, { it.first.xmlUrl.encodeUtf8() }),
+            ).map { it.first }
 
     public fun write(
         out: BufferedSink,
@@ -69,7 +78,7 @@ public object OpmlWriter {
         out: BufferedSink,
         document: ExportDocument,
     ) {
-        val feeds = document.feeds.sortedWith(FEED_ORDER)
+        val feeds = sortedFeeds(document)
         val primaryKeys = feeds.map { primaryGroupKey(it, document.groups) }
 
         for (group in document.groups) {
@@ -86,7 +95,7 @@ public object OpmlWriter {
         out: BufferedSink,
         document: ExportDocument,
     ) {
-        for (feed in document.feeds.sortedWith(FEED_ORDER)) {
+        for (feed in sortedFeeds(document)) {
             writeFeed(out, feed, document.groups, BODY_CONTENT_LEVEL)
         }
     }
