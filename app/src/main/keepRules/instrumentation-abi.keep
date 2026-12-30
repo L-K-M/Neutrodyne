@@ -5892,6 +5892,7 @@
 }
 -keep class kotlin.ranges.RangesKt___RangesKt {
   public static int coerceAtLeast(int, int);
+  public static long coerceAtLeast(long, long);
   public static kotlin.ranges.IntProgression step(kotlin.ranges.IntProgression, int);
   public static kotlin.ranges.IntRange until(int, int);
 }
