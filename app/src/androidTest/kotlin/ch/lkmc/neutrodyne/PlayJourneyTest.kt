@@ -264,11 +264,13 @@ class PlayJourneyTest {
             awaitNode(hasTestTag("radio_playlist_option_$groupId"))
             compose.onNodeWithTag("radio_playlist_option_$groupId").performClick()
             awaitNode(hasTestTag("radio_slip_play_${queued[0]}"))
+            awaitDisplayed("radio_slip_play_${queued[0]}")
             compose.onNodeWithTag("radio_slip_play_${queued[0]}").performClick()
             await { nowPlaying()?.episodeId == queued[0] }
             awaitAudio()
 
             awaitNode(hasTestTag("radio_slip_play_${feedIds[0]}"))
+            awaitDisplayed("radio_slip_play_${feedIds[0]}")
             compose.onNodeWithTag("radio_slip_play_${feedIds[0]}").performClick()
             await { nowPlaying()?.episodeId == feedIds[0] }
             awaitAudio()

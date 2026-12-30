@@ -34,9 +34,7 @@ class ReleaseSmokeJourneyTest {
     @Test fun fiveDestinationsSubscribePlayDownloadAndBack() {
         val destinations = listOf("nav_library", "nav_up_next", "nav_downloads", "nav_discover", "nav_feeds")
         for (destination in destinations) {
-            app.node(By.res(destination)).click()
-            // Selection is exposed by the real navigation control semantics.
-            app.await("selected $destination") { app.node(By.res(destination)).isSelected }
+            app.openDestination(destination)
         }
         app.subscribe(server)
         app.node(By.text(FixtureServer.EPISODE)).click()
