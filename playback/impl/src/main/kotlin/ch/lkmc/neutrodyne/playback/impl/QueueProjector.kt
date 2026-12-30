@@ -387,11 +387,22 @@ internal class QueueProjector(
                     resumePolicy = resumePolicy(),
                     frozen = { isCompletedBoundary(it) || remoteGuard.isFrozen(it) },
                 ) ?: return@withLock
-            // Pause a foreign load before IO yields, so a discarded plan cannot later autoplay.
-            if (plan.playback == WindowPlayback.LOAD_PAUSED && before == revision) live.pause()
+            // Stop a foreign episode switch before IO yields. A same-episode reload
+            // was planned while paused, but Play can arrive during the position
+            // read or media preparation. In that case keep the active source and
+            // reconcile the queue again without installing the stale paused load.
+            val oldId =
+                window.items
+                    .getOrNull(window.currentIndex)
+                    ?.item
+                    ?.episodeId
+            val loadPaused = plan.playback == WindowPlayback.LOAD_PAUSED
+            val pausedReload = loadPaused && oldId != null && oldId == snapshot.current?.episodeId
+            if (loadPaused && !pausedReload && before == revision) live.pause()
             val built = build(plan.entries)
             applier.prepareWindow(plan.entries.mapNotNull { it.media }, input.groupId)
             if (player !== live || before != revision ||
+                (pausedReload && live.playWhenReady) ||
                 live.mediaIds() != beforeIds ||
                 live.currentMediaItemIndex.coerceAtLeast(0) != beforeIndex
             ) {

@@ -11,6 +11,7 @@ import ch.lkmc.neutrodyne.core.domain.ContextRetention
 import ch.lkmc.neutrodyne.core.domain.Departure
 import ch.lkmc.neutrodyne.core.domain.PlaySessionStore
 import ch.lkmc.neutrodyne.core.domain.PlaybackMediaLookup
+import ch.lkmc.neutrodyne.core.domain.PositionStore
 import ch.lkmc.neutrodyne.core.domain.SessionRevision
 import ch.lkmc.neutrodyne.core.domain.SessionStart
 import ch.lkmc.neutrodyne.core.model.Availability
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -255,6 +257,44 @@ class QueueProjectorTest {
                 assertFalse(f.player.calls.contains("prepare"))
                 assertEquals(Player.STATE_IDLE, f.player.playbackState)
             } finally {
+                f.close()
+            }
+        }
+
+    @Test fun playDuringPausedPositionReadSurvivesSameEpisodeRefresh() =
+        runTest {
+            val reading = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var block = false
+            val f =
+                AdapterFixture(this, positionStore = { store ->
+                    object : PositionStore by store {
+                        override fun observe(episodeId: Long) =
+                            store.observe(episodeId).onStart {
+                                if (block) {
+                                    reading.complete(Unit)
+                                    release.await()
+                                }
+                            }
+                    }
+                })
+            try {
+                val id = f.seed(1).single()
+                f.attach()
+                f.start(listOf(id))
+                f.player.pause()
+                val row = f.db.playSessionDao().get()!!
+                block = true
+                f.db.playSessionDao().write(row.copy(generation = row.generation + 1))
+                awaitAdapter("The paused reload never read the position") { reading.isCompleted }
+                f.player.play()
+                assertTrue(f.player.playWhenReady)
+                release.complete(Unit)
+                // A subsequent metadata update has to get past the in-flight projection.
+                awaitProjectionReady(f, id)
+                assertTrue(f.player.playWhenReady)
+            } finally {
+                release.complete(Unit)
                 f.close()
             }
         }
