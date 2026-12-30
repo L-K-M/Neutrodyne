@@ -684,6 +684,60 @@ class SyncApplierTest {
         }
 
     @Test
+    fun aWinningRemoteResetEndsTheEpisodeInProgress() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+                val episodeId = seedEpisodeInProgress(db)
+
+                applier(db).applyPage(
+                    listOf(
+                        episodeRecord(
+                            podcastSyncId,
+                            "g:one",
+                            MatchHints(guid = "one"),
+                            "pos" to pos(0, reset = true),
+                        ),
+                    ),
+                    roundId = now,
+                )
+
+                assertEquals(0L, db.positionDao().byEpisode(episodeId)?.positionMs)
+                assertNull(db.episodeStateDao().byEpisode(episodeId)?.startedAt)
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun aRecordWithoutAPositionKeepsTheEpisodeInProgress() =
+        runTest {
+            val db = TestDb.inMemory()
+            try {
+                link(db)
+                val episodeId = seedEpisodeInProgress(db)
+
+                applier(db).applyPage(
+                    listOf(
+                        episodeRecord(
+                            podcastSyncId,
+                            "g:one",
+                            MatchHints(guid = "one"),
+                            "fav" to bool(true),
+                        ),
+                    ),
+                    roundId = now,
+                )
+
+                assertEquals(500L, db.positionDao().byEpisode(episodeId)?.positionMs)
+                assertEquals(5L, db.episodeStateDao().byEpisode(episodeId)?.startedAt)
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
     fun aPodcastOnAnExistingFeedKeyIsInvalidNotAConstraintError() =
         runTest {
             val db = TestDb.inMemory()
@@ -1322,6 +1376,33 @@ class SyncApplierTest {
                     block = block,
                 ),
             )
+
+    /** An episode this device has listened to: started, with a position above 0. */
+    private suspend fun seedEpisodeInProgress(db: NeutrodyneDatabase): Long {
+        val podcastId = seedPodcast(db, podcastSyncId)
+        val episodeId =
+            db
+                .ingestDao()
+                .insertEpisodes(listOf(episodeEntity(podcastId = podcastId, identityKey = "g:one")))
+                .single()
+        db
+            .episodeStateDao()
+            .ensure(
+                ch.lkmc.neutrodyne.core.database
+                    .EpisodeStateEntity(episodeId, startedAt = 5L, updatedAt = 1),
+            )
+        db
+            .positionDao()
+            .upsert(
+                ch.lkmc.neutrodyne.core.database.EpisodePositionEntity(
+                    episodeId = episodeId,
+                    positionMs = 500,
+                    positionSource = ch.lkmc.neutrodyne.core.model.PositionSource.STREAM,
+                    updatedAt = 1,
+                ),
+            )
+        return episodeId
+    }
 
     private fun podcastRecord(
         rid: String,

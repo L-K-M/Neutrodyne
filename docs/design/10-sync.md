@@ -746,7 +746,7 @@ The rows are evaluated in order; the first that matches decides. "Listening posi
 | `played = true`, and no listening position or one whose clock is older than the played clock | played; position 0; `startedAt = null`; not in Up next (06's mark-played semantics). The mark-played chain captures `played` and the `pos` reset in one transaction, so the reset's clock may be newer than `played`'s — it still yields "played" |
 | `played = true`, listening position whose clock is newer than the played clock (a device kept listening without having seen the mark) | in progress at `pos.ms`: `playedAt` cleared locally, `startedAt` set; the latest action wins, as re-listening does on one device ([06 Played state](06-playback.md#played-state)) |
 | `played = false`, listening position | in progress (`startedAt` set when null) |
-| `played = false` (or absent), position 0, reset or absent | unplayed; position 0 |
+| `played = false` (or absent), position 0, reset or absent | unplayed; position 0; `startedAt = null`. A record without a `pos` leaves the local position and its `startedAt` as they are |
 | `fav` | independent of every row above |
 
 Further rules:
