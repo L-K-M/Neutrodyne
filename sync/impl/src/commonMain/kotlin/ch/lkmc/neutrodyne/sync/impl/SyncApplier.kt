@@ -866,6 +866,17 @@ class SyncApplier(
             } else {
                 record.nullableLongField("playedAt", current?.playedAt)
             }
+        val pos = record.fields["pos"]
+        val startedAt =
+            when {
+                effect.state == EpisodeProgress.IN_PROGRESS -> current?.startedAt ?: effect.startedAt
+
+                // Without a position in the record the local one stays, and its start with it.
+                effect.state == EpisodeProgress.UNPLAYED && pos == null -> current?.startedAt
+
+                // Played, or set back to 0: no longer in progress (02 episode_state).
+                else -> null
+            }
         val favourite = record.booleanField("fav") ?: (current?.isFavorite ?: false)
         val playCount =
             maxOf(record.longField("playCount") ?: 0L, current?.playCount?.toLong() ?: 0L)
@@ -876,12 +887,7 @@ class SyncApplier(
             .upsert(
                 EpisodeStateEntity(
                     episodeId = episodeId,
-                    startedAt =
-                        if (effect.state == EpisodeProgress.PLAYED) {
-                            null
-                        } else {
-                            current?.startedAt ?: effect.startedAt
-                        },
+                    startedAt = startedAt,
                     playedAt = playedAt,
                     playCount = playCount.toInt(),
                     lastPlayedAt = lastPlayedAt,
@@ -892,7 +898,6 @@ class SyncApplier(
                     updatedAt = clock.now(),
                 ),
             )
-        val pos = record.fields["pos"]
         if (pos != null) {
             val ms = (pos.v as? JsonObject)?.get("ms")?.jsonPrimitive?.longOrNull ?: 0L
             db
