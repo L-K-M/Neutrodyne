@@ -258,7 +258,9 @@ class PlaybackServiceTest {
                 await { events.contains(PlaybackEvent.SleepTimerFired) }
                 val db = graph.databaseOpener.requireDatabase()
                 await { db.episodeStateDao().byEpisode(ids.first())?.playedAt != null }
-                delay(SETTLE_MS)
+                // The bridge emits MarkedPlayed after the durable transaction. A fixed settle
+                // delay races that callback on a loaded release emulator.
+                await { events.count { it == PlaybackEvent.MarkedPlayed(ids.first()) } == 1 }
                 assertEquals(ids.first(), nowId())
                 assertEquals(
                     listOf(ids[1]),

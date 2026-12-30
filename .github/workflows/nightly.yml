@@ -159,7 +159,11 @@ jobs:
               -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe
           else
             # Use Lavapipe/ANGLE after the captured legacy-renderer crash.
-            ./gradlew --info "${GMD_LIMITS[@]}" nightlyGroupDebugAndroidTest nightlyGroupAndroidDeviceTest \
+            # Invoke the device tasks directly. The group aggregate rewrites the per-device XML
+            # with an incomplete result set, so the evidence gates lose app-host playback cases.
+            ./gradlew --info "${GMD_LIMITS[@]}" \
+              api26DebugAndroidTest api33DebugAndroidTest api34DebugAndroidTest api36DebugAndroidTest \
+              api26AndroidDeviceTest api33AndroidDeviceTest api34AndroidDeviceTest api36AndroidDeviceTest \
               -Pneutrodyne.testScope=nightly \
               -Pandroid.testInstrumentationRunnerArguments.ytxReplay=true \
               -Pandroid.testoptions.manageddevices.emulator.gpu=lavapipe

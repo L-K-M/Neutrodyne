@@ -49,7 +49,7 @@ internal class SystemTestApp {
         assertTrue(output, output.contains("Status: ok"))
         await("fixture receiver ready") { probe("ready").getInt("pid") > 0 }
         dismissVerificationNotice()
-        node(By.res("nav_feeds"))
+        await("radio home ready") { device.hasObject(By.res("radio_home")) }
     }
 
     /**
@@ -59,13 +59,28 @@ internal class SystemTestApp {
      * builds or before the notice date the short wait simply finds nothing.
      */
     private fun dismissVerificationNotice() {
-        val ok =
-            device.wait(Until.findObject(By.text("OK")), VERIFICATION_DIALOG_TIMEOUT_MS)
-                ?: return
-        if (ok.isClickable) ok.click()
+        if (device.wait(Until.findObject(By.text("OK").pkg(PACKAGE)), VERIFICATION_DIALOG_TIMEOUT_MS) == null) return
         await("verification notice dismissed") {
-            device.wait(Until.findObject(By.text("OK")), POLL_MS) == null
+            if (device.hasObject(By.res("radio_home"))) return@await true
+            // A dialog can be visible before its button accepts input. Retry the scoped button
+            // until the underlying home appears instead of trusting one accessibility click.
+            device.findObject(By.text("OK").pkg(PACKAGE))?.takeIf { it.isClickable }?.click()
+            false
         }
+    }
+
+    /** The radio home owns destinations in its Menu; other screens have no bottom navigation. */
+    fun openDestination(tag: String) {
+        repeat(HOME_BACK_ATTEMPTS) {
+            if (device.hasObject(By.res("radio_home"))) {
+                node(By.res("radio_menu")).click()
+                node(By.res(tag)).click()
+                return
+            }
+            device.pressBack()
+            SystemClock.sleep(POLL_MS)
+        }
+        error("Could not return to the radio home to open $tag")
     }
 
     fun background() {
@@ -123,7 +138,7 @@ internal class SystemTestApp {
     }
 
     fun subscribe(server: FixtureServer) {
-        node(By.res("nav_discover")).click()
+        openDestination("nav_discover")
         clickText("Add by URL")
         // The sheet composes over Discover's search field: the URL field is addressed by its
         // test tag, never by EditText class (a class query can match the search field behind
@@ -164,6 +179,7 @@ internal class SystemTestApp {
         const val TRANSFER_TIMEOUT_MS = 120_000L
         private const val VERIFICATION_DIALOG_TIMEOUT_MS = 5_000L
         private const val POLL_MS = 200L
+        private const val HOME_BACK_ATTEMPTS = 6
         private const val BACKGROUND_SETTLE_MS = 1_500L
     }
 }

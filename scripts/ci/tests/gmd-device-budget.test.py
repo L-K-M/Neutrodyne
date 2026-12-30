@@ -110,8 +110,11 @@ class GmdDeviceBudgetTest(unittest.TestCase):
     def test_full_nightly_bounds_active_devices(self):
         arguments = self._run_scope("full")
         self._assert_device_budget(arguments)
-        self.assertIn("nightlyGroupDebugAndroidTest", arguments)
-        self.assertIn("nightlyGroupAndroidDeviceTest", arguments)
+        for device in ("api26", "api33", "api34", "api36"):
+            self.assertIn(f"{device}DebugAndroidTest", arguments)
+            self.assertIn(f"{device}AndroidDeviceTest", arguments)
+        self.assertNotIn("nightlyGroupDebugAndroidTest", arguments)
+        self.assertNotIn("nightlyGroupAndroidDeviceTest", arguments)
         self.assertIn("-Pneutrodyne.testScope=nightly", arguments)
 
     def test_full_uses_the_alternate_software_renderer(self):

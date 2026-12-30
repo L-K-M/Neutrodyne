@@ -50,6 +50,7 @@ object JourneyActions {
      */
     fun MacrobenchmarkScope.coldStart() {
         startActivityAndWait()
+        openDestination("nav_feeds")
         val page = checkNotNull(device.wait(Until.findObject(By.res("feed-page:all")), WAIT_MS))
         check(page.wait(Until.hasObject(By.res("feed_settled")), WAIT_MS)) { "Feeds did not settle" }
         device.waitForIdle()
@@ -144,7 +145,7 @@ object JourneyActions {
         killProcess()
         startActivityAndWait()
         try {
-            checkNotNull(device.wait(Until.findObject(By.res(destination.navTag)), WAIT_MS)).click()
+            openDestination(destination.navTag)
             prepare()
             check(device.wait(Until.hasObject(By.res(contentTag)), WAIT_MS)) { "Missing $contentTag" }
         } catch (error: Exception) {
@@ -160,6 +161,13 @@ object JourneyActions {
             }.onFailure { Log.e("M10Journey", "Could not capture $contentTag hierarchy", it) }
             throw error
         }
+    }
+
+    /** Destinations live in the radio home's Menu, not in a persistent bottom navigation bar. */
+    private fun MacrobenchmarkScope.openDestination(tag: String) {
+        checkNotNull(device.wait(Until.findObject(By.res("radio_home")), WAIT_MS))
+        checkNotNull(device.wait(Until.findObject(By.res("radio_menu")), WAIT_MS)).click()
+        checkNotNull(device.wait(Until.findObject(By.res(tag)), WAIT_MS)).click()
     }
 
     /** The gated compilation mode: the committed baseline profile, as ProfileInstaller applies it. */
