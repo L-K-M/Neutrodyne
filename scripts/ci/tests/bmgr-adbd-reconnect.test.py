@@ -77,11 +77,11 @@ class AdbdReconnectTest(unittest.TestCase):
                 command.write_text(body)
                 command.chmod(0o755)
             env = dict(os.environ, PATH=str(folder) + os.pathsep + os.environ["PATH"],
-                       ADB=str(adb), ADB_STATE=str(state), ADB_MODE=mode,
-                       BMGR_CHECK_LIB_ONLY="1")
+                       ADB=str(adb), ADB_STATE=str(state), ADB_MODE=mode)
             run = subprocess.run(
-                [BASH, "-c", 'source "$1"; require_root_adb; printf "ROOT_READY\\n"',
-                 "fixture", str(ROOT / "scripts/ci/bmgr-check.sh")],
+                [BASH, "-c", 'source "$1"; ADB="$ADB"; fail() { echo "$*" >&2; exit 1; }; '
+                 'require_root_adb; printf "ROOT_READY\\n"',
+                 "fixture", str(ROOT / "scripts/ci/adb-root.sh")],
                 env=env, capture_output=True, text=True, timeout=10,
             )
             return run, json.loads(state.read_text())

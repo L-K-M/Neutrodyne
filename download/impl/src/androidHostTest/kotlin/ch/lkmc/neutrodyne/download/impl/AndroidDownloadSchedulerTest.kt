@@ -292,6 +292,83 @@ class AndroidDownloadSchedulerTest {
             assertEquals(2, f.pokes)
         }
 
+    @Test fun uidtKeepsItsQueueAcrossNetworkLossWithoutStartingAWorker() =
+        runTest {
+            val f = SchedulerFixture()
+            val token = RunnerToken("uidt:live")
+            f.registry.uidtStarted(token)
+            f.rows += downloadRow()
+            f.connected = false
+            val exit = f.scheduler.exit()
+            exit.register(token, setOf(DownloadLane.MANUAL))
+
+            assertFalse(exit.tryClose(token, DrainOutcome.Blocked(WaitReason.NETWORK)))
+            assertTrue(f.enqueued.isEmpty())
+            assertEquals(setOf(token.value), f.scheduler.liveTokens())
+
+            f.connected = true
+            f.ensure()
+            assertTrue(f.enqueued.isEmpty())
+            assertTrue(f.scheduler.liveTokens().contains(token.value))
+            exit.unregister(token)
+        }
+
+    @Test fun uidtAlsoWaitsForAnUnmeteredNetworkWithoutRescheduling() =
+        runTest {
+            val f = SchedulerFixture()
+            val token = RunnerToken("uidt:live")
+            f.registry.uidtStarted(token)
+            f.rows += downloadRow().copy(allowMetered = false)
+            f.unmetered = false
+            val exit = f.scheduler.exit()
+            exit.register(token, setOf(DownloadLane.MANUAL))
+
+            assertFalse(exit.tryClose(token, DrainOutcome.Blocked(WaitReason.UNMETERED_NETWORK)))
+            assertTrue(f.enqueued.isEmpty())
+            exit.unregister(token)
+        }
+
+    @Test fun workerStillYieldsItsNetworkBlockedQueue() =
+        runTest {
+            val f = SchedulerFixture()
+            val token = RunnerToken("work:manual")
+            f.rows += downloadRow()
+            f.connected = false
+            val exit = f.scheduler.exit()
+            exit.register(token, setOf(DownloadLane.MANUAL))
+
+            assertTrue(exit.tryClose(token, DrainOutcome.Blocked(WaitReason.NETWORK)))
+            assertFalse(f.scheduler.liveTokens().contains(token.value))
+        }
+
+    @Test fun uidtDoesNotWaitForeverAfterItsLastRowDisappears() =
+        runTest {
+            val f = SchedulerFixture()
+            val token = RunnerToken("uidt:live")
+            f.registry.uidtStarted(token)
+            f.connected = false
+            val exit = f.scheduler.exit()
+            exit.register(token, setOf(DownloadLane.MANUAL))
+
+            assertTrue(exit.tryClose(token, DrainOutcome.Blocked(WaitReason.NETWORK)))
+            assertFalse(f.scheduler.liveTokens().contains(token.value))
+        }
+
+    @Test fun pendingUidtKeepsItsQueueUntilThePlatformResumesIt() =
+        runTest {
+            val f = SchedulerFixture()
+            f.rows += downloadRow()
+            f.connected = false
+            f.uidtPending = true
+            f.ensure()
+            assertTrue(f.enqueued.isEmpty())
+
+            f.uidtPending = false
+            f.connected = true
+            f.ensure()
+            assertEquals(1, f.enqueued.size)
+        }
+
     @Test fun visibilityAndApiChooseUidtOrWorker() =
         runTest {
             val f = SchedulerFixture()
@@ -421,6 +498,7 @@ internal class SchedulerFixture {
     var unmetered = true
     var charging = true
     var uidtAllowed = true
+    var uidtPending = false
     var uidtCalls = 0
     var pokes = 0
     val registry = LaneRegistry()
@@ -448,6 +526,7 @@ internal class SchedulerFixture {
                 uidtCalls++
                 uidtAllowed
             },
+            uidtPending = { uidtPending },
             enqueue = { policy, request -> enqueued += policy to request },
             armWake = { _, request -> wakes += request },
             runtimeWake = { pokes++ },

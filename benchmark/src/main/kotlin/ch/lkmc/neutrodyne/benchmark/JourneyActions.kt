@@ -14,21 +14,23 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
+import java.util.regex.Pattern
 
 internal const val PACKAGE = "ch.lkmc.neutrodyne"
-private const val WAIT_MS = 30_000L
+private const val WAIT_MS = 60_000L
 private const val GRID_FLINGS = 3
-private const val PAGER_SWIPES = 10
+private const val PLAYLIST_SWITCHES = 10
 private const val PLAYER_CYCLES = 5
 private const val COLD_START_ITERATIONS = 15
 private const val FRAME_ITERATIONS = 5
+private val SLIP_PLAY = Pattern.compile("radio_slip_play_\\d+")
 
 /** The destination a frame journey opens before its measured action. */
 enum class Destination(
-    val navTag: String,
+    val menuText: String?,
 ) {
-    FEEDS("nav_feeds"),
-    LIBRARY("nav_library"),
+    RADIO_HOME(null),
+    LIBRARY("Library"),
 }
 
 /**
@@ -50,9 +52,9 @@ object JourneyActions {
      */
     fun MacrobenchmarkScope.coldStart() {
         startActivityAndWait()
-        openDestination("nav_feeds")
-        val page = checkNotNull(device.wait(Until.findObject(By.res("feed-page:all")), WAIT_MS))
-        check(page.wait(Until.hasObject(By.res("feed_settled")), WAIT_MS)) { "Feeds did not settle" }
+        openDestination(Destination.RADIO_HOME)
+        check(device.wait(Until.hasObject(By.res("radio_episodes")), WAIT_MS)) { "Radio feed did not open" }
+        check(device.wait(Until.hasObject(By.res(SLIP_PLAY)), WAIT_MS)) { "Radio feed did not settle" }
         device.waitForIdle()
     }
 
@@ -66,22 +68,9 @@ object JourneyActions {
         }
     }
 
-    /**
-     * Selects the All feed tab: Feeds restores the selected group, including an empty
-     * age-filtered page left by another journey. This benchmark measures All.
-     */
-    fun MacrobenchmarkScope.selectAllFeed() {
-        checkNotNull(device.wait(Until.findObject(By.res("feed-tab:all")), WAIT_MS)).click()
-        check(device.wait(Until.hasObject(By.res("feed-tab:all").selected(true)), WAIT_MS)) {
-            "All feed was not selected"
-        }
-        val page = checkNotNull(device.wait(Until.findObject(By.res("feed-page:all")), WAIT_MS))
-        check(page.wait(Until.hasObject(By.res("feed_list")), WAIT_MS)) { "Missing All feed list" }
-    }
-
-    /** Three flings through the All feed with day headers. */
-    fun MacrobenchmarkScope.flingAllFeed() {
-        val feed = checkNotNull(device.findObject(By.res("feed-page:all"))?.findObject(By.res("feed_list")))
+    /** Three flings through the tuned Radio Home feed. */
+    fun MacrobenchmarkScope.flingRadioFeed() {
+        val feed = checkNotNull(device.findObject(By.res("radio_episodes")))
         feed.setGestureMargin(device.displayWidth / 5)
         repeat(GRID_FLINGS) {
             feed.fling(Direction.DOWN)
@@ -89,26 +78,33 @@ object JourneyActions {
         }
     }
 
-    /** Ten pager swipes across groups. */
-    fun MacrobenchmarkScope.swipeGroupPager() {
-        val pager = checkNotNull(device.findObject(By.res("feeds_pager")))
-        pager.setGestureMargin(device.displayWidth / 5)
-        repeat(PAGER_SWIPES) {
-            pager.swipe(if (it % 2 == 0) Direction.LEFT else Direction.RIGHT, .8f)
+    /** Ten switches between seeded groups through the Radio Home playlist chooser. */
+    fun MacrobenchmarkScope.switchPlaylist() {
+        repeat(PLAYLIST_SWITCHES) {
+            checkNotNull(device.wait(Until.findObject(By.res("radio_playlist")), WAIT_MS)).click()
+            val label = if (it % 2 == 0) "Seed group 2" else "Seed group 1"
+            val target =
+                checkNotNull(device.wait(Until.findObject(By.text(label)), WAIT_MS)) {
+                    "Playlist chooser did not open"
+                }
+            target.click()
+            check(device.wait(Until.hasObject(By.res("radio_playlist")), WAIT_MS)) { "Playlist chooser did not close" }
+            check(device.wait(Until.gone(By.res("radio_loading")), WAIT_MS)) { "Radio feed did not settle" }
             device.waitForIdle()
         }
     }
 
     /**
-     * Five cycles of the mini player opening the radio home (the only full player) and Back
-     * returning to the seeded screen.
+     * Five play/pause cycles on the Radio Home transport.
      */
-    fun MacrobenchmarkScope.openRadioFromMiniPlayer() {
+    fun MacrobenchmarkScope.toggleRadioPlayback() {
         repeat(PLAYER_CYCLES) {
-            checkNotNull(device.wait(Until.findObject(By.res("mini_player")), WAIT_MS)).click()
-            check(device.wait(Until.hasObject(By.res("radio_home")), WAIT_MS)) { "Radio did not open" }
-            device.pressBack()
-            check(device.wait(Until.hasObject(By.res("mini_player")), WAIT_MS)) { "Mini player did not return" }
+            val play = checkNotNull(device.wait(Until.findObject(By.res("radio_play")), WAIT_MS))
+            val playing = play.isChecked
+            play.click()
+            check(device.wait(Until.hasObject(By.res("radio_play").checked(!playing)), WAIT_MS)) {
+                "Radio transport did not toggle"
+            }
         }
     }
 
@@ -145,7 +141,7 @@ object JourneyActions {
         killProcess()
         startActivityAndWait()
         try {
-            openDestination(destination.navTag)
+            openDestination(destination)
             prepare()
             check(device.wait(Until.hasObject(By.res(contentTag)), WAIT_MS)) { "Missing $contentTag" }
         } catch (error: Exception) {
@@ -163,11 +159,12 @@ object JourneyActions {
         }
     }
 
-    /** Destinations live in the radio home's Menu, not in a persistent bottom navigation bar. */
-    private fun MacrobenchmarkScope.openDestination(tag: String) {
+    /** Radio Home is the root screen; the other destinations live in its Menu. */
+    private fun MacrobenchmarkScope.openDestination(destination: Destination) {
         checkNotNull(device.wait(Until.findObject(By.res("radio_home")), WAIT_MS))
+        val label = destination.menuText ?: return
         checkNotNull(device.wait(Until.findObject(By.res("radio_menu")), WAIT_MS)).click()
-        checkNotNull(device.wait(Until.findObject(By.res(tag)), WAIT_MS)).click()
+        checkNotNull(device.wait(Until.findObject(By.text(label)), WAIT_MS)).click()
     }
 
     /** The gated compilation mode: the committed baseline profile, as ProfileInstaller applies it. */

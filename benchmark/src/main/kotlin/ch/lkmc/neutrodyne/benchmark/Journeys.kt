@@ -14,27 +14,24 @@ class Journeys {
     @get:Rule val benchmark = MacrobenchmarkRule()
 
     @Test
-    fun allFeedFling() =
+    fun radioFeedFling() =
         benchmark.measureFrames(
-            Destination.FEEDS,
-            "feed_list",
-            prepare = {
-                with(JourneyActions) { selectAllFeed() }
-            },
+            Destination.RADIO_HOME,
+            "radio_episodes",
         ) {
-            with(JourneyActions) { flingAllFeed() }
+            with(JourneyActions) { flingRadioFeed() }
         }
 
     @Test
-    fun groupPagerSwipe() =
-        benchmark.measureFrames(Destination.FEEDS, "feeds_pager") {
-            with(JourneyActions) { swipeGroupPager() }
+    fun playlistSwitch() =
+        benchmark.measureFrames(Destination.RADIO_HOME, "radio_playlist") {
+            with(JourneyActions) { switchPlaylist() }
         }
 
     @Test
-    fun playerOpenRadio() =
-        benchmark.measureFrames(Destination.LIBRARY, "mini_player") {
-            with(JourneyActions) { openRadioFromMiniPlayer() }
+    fun radioTransportControls() =
+        benchmark.measureFrames(Destination.RADIO_HOME, "radio_play") {
+            with(JourneyActions) { toggleRadioPlayback() }
         }
 
     @Test

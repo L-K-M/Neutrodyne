@@ -51,11 +51,11 @@ class BaselineProfileGenerator {
     }
 
     @Test
-    fun playerOpenRadio() {
+    fun radioTransport() {
         baselineProfile.collect(packageName = PACKAGE) {
             with(JourneyActions) {
-                prepareJourney(Destination.LIBRARY, "mini_player")
-                openRadioFromMiniPlayer()
+                prepareJourney(Destination.RADIO_HOME, "radio_play")
+                toggleRadioPlayback()
             }
         }
     }

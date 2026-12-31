@@ -8,7 +8,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** PB1: cold start to Feeds on `benchmarkRelease`. Emulator timings are diagnostic only. */
+/** PB1: cold start to the Radio Home feed on `benchmarkRelease`. Emulator timings are diagnostic only. */
 @RunWith(AndroidJUnit4::class)
 class ColdStartBenchmark {
     @get:Rule val benchmark = MacrobenchmarkRule()
