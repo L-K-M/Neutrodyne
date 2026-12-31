@@ -221,6 +221,7 @@ object AndroidDownloadBindings {
             visible = visibility::isVisible,
             backgroundLimited = { backgroundLimited(application) },
             scheduleUidt = jobs::scheduleManual,
+            uidtPending = { jobs.pendingManualJob() != null },
             enqueue = queue::lane,
             armWake = { lane, request -> if (request == null) queue.cancelWake(lane) else queue.wake(lane, request) },
             runtimeWake = { runtime.value.wake(it) },

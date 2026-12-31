@@ -1374,6 +1374,7 @@ class BmgrHostScriptTest(unittest.TestCase):
         script = self.root / "repo/scripts/ci/bmgr-check.sh"
         script.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SCRIPT_SH, script)
+        shutil.copyfile(REPO / "scripts/ci/adb-root.sh", script.with_name("adb-root.sh"))
         subprocess.run(["git", "init", "-q"], cwd=script.parents[2], check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-q", "--allow-empty", "-m", "x"],

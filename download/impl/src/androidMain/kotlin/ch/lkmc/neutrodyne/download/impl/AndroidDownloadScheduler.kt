@@ -20,6 +20,7 @@ internal class AndroidDownloadScheduler(
     private val visible: () -> Boolean,
     private val backgroundLimited: () -> Boolean,
     private val scheduleUidt: (List<DownloadEntity>) -> Boolean,
+    private val uidtPending: () -> Boolean = { false },
     private val enqueue: suspend (ExistingWorkPolicy, OneTimeWorkRequest) -> Unit,
     private val armWake: suspend (DownloadLane, OneTimeWorkRequest?) -> Unit,
     private val runtimeWake: (DownloadLane) -> Unit,
@@ -59,6 +60,7 @@ internal class AndroidDownloadScheduler(
         val uidt =
             lane == DownloadLane.MANUAL && (
                 registry.uidtRunning() ||
+                    uidtPending() ||
                     (sdk >= 34 && foreground && due.isNotEmpty() && scheduleUidt(due))
             )
         if (lane == DownloadLane.MANUAL && !uidt && !foreground && backgroundLimited() &&
@@ -127,7 +129,8 @@ internal class AndroidDownloadScheduler(
                 outcome: DrainOutcome,
             ): Boolean {
                 mutex.withLock {
-                    if (!yieldToUidt(lane, token) && outcome != DrainOutcome.DeadlineReached &&
+                    if (!uidtWaitsForNetwork(lane, token, outcome) &&
+                        !yieldToUidt(lane, token) && outcome != DrainOutcome.DeadlineReached &&
                         queued(lane).any { runnable(it) }
                     ) {
                         return false
@@ -139,6 +142,7 @@ internal class AndroidDownloadScheduler(
                 return mutex.withLock {
                     if (registry.consumeReopen(token)) return@withLock false
                     val waiting = queued(lane)
+                    if (uidtWaitsForNetwork(lane, token, outcome)) return@withLock false
                     if (!yieldToUidt(lane, token) && outcome != DrainOutcome.DeadlineReached &&
                         waiting.any { runnable(it) }
                     ) {
@@ -189,6 +193,19 @@ internal class AndroidDownloadScheduler(
         lane: DownloadLane,
         token: RunnerToken,
     ): Boolean = lane == DownloadLane.MANUAL && registry.uidtRunning() && !registry.isUidt(token)
+
+    /** A UIDT is quota-exempt, so a temporary network loss must not hand its queue to WorkManager. */
+    private suspend fun uidtWaitsForNetwork(
+        lane: DownloadLane,
+        token: RunnerToken,
+        outcome: DrainOutcome,
+    ): Boolean =
+        registry(lane).isUidt(token) &&
+            (
+                outcome == DrainOutcome.Blocked(WaitReason.NETWORK) ||
+                    outcome == DrainOutcome.Blocked(WaitReason.UNMETERED_NETWORK)
+            ) &&
+            queued(lane).isNotEmpty()
 
     private suspend fun enqueueLocked(
         lane: DownloadLane,

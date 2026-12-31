@@ -7,9 +7,10 @@ test "$pkg" = ch.lkmc.neutrodyne
 api=${2:-}
 output=build/bmgr-evidence
 mkdir -p "$output"
-adb root
-adb wait-for-device
-test "$(adb shell id -u | tr -d '\r')" = 0
+ADB=adb
+fail() { echo "::error::$*" >&2; exit 1; }
+source "$(dirname "${BASH_SOURCE[0]}")/adb-root.sh"
+require_root_adb
 # Do not use Orchestrator: its clearPackageData would erase the completed download seed.
 timeout 240 adb shell am instrument -w -e class \
   ch.lkmc.neutrodyne.DownloadJourneyTest#seedCompletedDownloadsForBackupTransport \

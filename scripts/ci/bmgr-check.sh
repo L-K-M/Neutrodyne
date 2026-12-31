@@ -31,9 +31,6 @@ NONCE="run-$(date +%s)-$RANDOM"
 TRANSPORT_WAIT_LIMIT_S=90
 TRANSPORT_QUERY_S=5
 TRANSPORT_POLL_S=2
-ADB_ROOT_ATTEMPTS=3
-ADB_ROOT_COMMAND_S=30
-ADB_ROOT_ID_S=15
 
 # Ownership ledger. A flag arms before its mutating call so even a failed
 # mutation is reverted; unarmed flags mean the trap must not touch that state.
@@ -47,23 +44,7 @@ LOGCAT_PID=""
 log() { echo "[bmgr-check $(date +%H:%M:%S)] $*"; }
 fail() { echo "[bmgr-check] FAIL: $*" >&2; exit 1; }
 
-require_root_adb() {
-    local attempt uid
-    for attempt in $(seq 1 "$ADB_ROOT_ATTEMPTS"); do
-        log "waiting for rooted adbd (attempt $attempt/$ADB_ROOT_ATTEMPTS)"
-        timeout "$ADB_ROOT_COMMAND_S" "$ADB" wait-for-device || continue
-        # `root` may lose its connection while adbd restarts. Always reconnect;
-        # only a successful UID query proves that the rooted daemon is ready.
-        timeout "$ADB_ROOT_COMMAND_S" "$ADB" root || true
-        sleep 2
-        timeout "$ADB_ROOT_COMMAND_S" "$ADB" wait-for-device || continue
-        if uid="$(timeout "$ADB_ROOT_ID_S" "$ADB" shell id -u)" \
-            && [ "$(printf '%s' "$uid" | tr -d '\r')" = "0" ]; then
-            return
-        fi
-    done
-    fail "adbd is not root after $ADB_ROOT_ATTEMPTS connection attempts"
-}
+source "$(dirname "${BASH_SOURCE[0]}")/adb-root.sh"
 fact() { echo "$1=$2" >> "$EV/facts.txt"; }
 selector() { echo "$1=pass" >> "$EV/selectors.txt"; fact "selector.$1" pass; }
 out() {  # bounded device capture

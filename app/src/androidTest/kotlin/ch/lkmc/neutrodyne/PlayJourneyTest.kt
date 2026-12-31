@@ -27,6 +27,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performCustomAccessibilityActionWithLabel
+import androidx.compose.ui.test.performScrollToNode
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.espresso.Espresso.pressBack
@@ -269,7 +270,9 @@ class PlayJourneyTest {
             await { nowPlaying()?.episodeId == queued[0] }
             awaitAudio()
 
-            awaitNode(hasTestTag("radio_slip_play_${feedIds[0]}"))
+            // The context tail starts below the two queued slips on the small API 37 image.
+            // Materialize it through the list's scroll semantics before expecting its play key.
+            compose.onNodeWithTag("radio_episodes").performScrollToNode(hasTestTag("radio_slip_play_${feedIds[0]}"))
             awaitDisplayed("radio_slip_play_${feedIds[0]}")
             compose.onNodeWithTag("radio_slip_play_${feedIds[0]}").performClick()
             await { nowPlaying()?.episodeId == feedIds[0] }

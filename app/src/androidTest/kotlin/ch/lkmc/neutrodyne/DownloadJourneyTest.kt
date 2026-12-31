@@ -272,7 +272,10 @@ class DownloadJourneyTest {
                 delay(SAMPLE_MS)
                 val row = checkNotNull(db.downloadDao().byEpisode(downloading))
                 assertEquals(DownloadState.DOWNLOADING, row.state)
-                assertTrue(checkNotNull(row.runnerToken).startsWith("uidt:"))
+                assertTrue(
+                    "download must keep its user-initiated runner, was ${row.runnerToken}",
+                    checkNotNull(row.runnerToken).startsWith("uidt:"),
+                )
                 assertTrue(
                     graph.playbackStateSource.nowPlaying.value
                         ?.isPlaying == true,
