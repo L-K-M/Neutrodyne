@@ -191,6 +191,7 @@ jobs:
           python3 scripts/ci/tests/benchmark-live-capture.test.py
           python3 scripts/ci/tests/assert-benchmark-run.test.py
           python3 scripts/ci/tests/nightly-windows-identity.test.py
+          python3 scripts/ci/tests/nightly-desktop-matrix.test.py
       - name: Preserve a formatting repair patch
         if: failure()
         run: |
@@ -602,9 +603,10 @@ jobs:
   # runtime-provenance check — the helper release.yml and nightly.yml's
   # `desktop-packages` drive. Dispatch-only: a pull_request or main-push run
   # has no runner for the other three targets, and `desktop-smoke` above covers
-  # the Linux x64 image on every run; nightly.yml keeps the same native legs in
-  # its scheduled `desktop-matrix` and adds the release-source download in the
-  # opt-in `desktop-packages` scope. Every `run:` step sets `shell: bash`, and
+  # the Linux x64 image on every run; nightly.yml keeps the Windows and Linux
+  # native legs in its scheduled `desktop-matrix`, adds macOS on manual dispatch
+  # and adds the release-source download in the opt-in `desktop-packages` scope.
+  # Every `run:` step sets `shell: bash`, and
   # the SDK step exports one SDK location (asserted by
   # scripts/ci/tests/install-android-sdk.test.sh).
   desktop-matrix:

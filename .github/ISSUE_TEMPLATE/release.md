@@ -13,7 +13,7 @@ labels: ["release"]
 Before tagging:
 
 - [ ] `scripts/release.sh … --dry-run` prints the expected `versionName`/`versionCode` (no suffix, S = 95).
-- [ ] `main` green: `ci.yml` and the last `nightly.yml`, including `no-engine-build` (M9a), `desktop-matrix` (M0b), `sync-convergence` (MS0) and `server-image-smoke` (MS1); no open `release-blocker` issue.
+- [ ] `main` green: `ci.yml` and the last `nightly.yml`, including `no-engine-build` (M9a), `desktop-matrix` (M0b; Windows/Linux on schedule, all four on manual dispatch), `sync-convergence` (MS0) and `server-image-smoke` (MS1); no open `release-blocker` issue.
 - [ ] `changelogs/<versionCode>.txt` for the new `versionCode` (name it from `release.sh … --dry-run`) merged to `main` through a PR.
 - [ ] Weblate PR merged (or explicitly deferred).
 - [ ] Any schema change since the last tag has its migration test; the frozen-schema check passes; a synced-column change has its capture-trigger update (MS0).
